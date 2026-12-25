@@ -13,6 +13,7 @@
 #include <sys/stat.h>
 #include <sys/un.h>
 #include <sys/wait.h>
+#include <time.h>
 #include <unistd.h>
 
 #define USER      "peos-node"
@@ -291,8 +292,14 @@ static void print_code(void)
     uint8_t fingerprint[HASH_SIZE];
     char code[CODE_SIZE];
 
-    if (server_key(pk, NULL, false))
+    /* the service makes its key at its first start: right after `install` that may take a moment */
+    for (int i = 0; server_key(pk, NULL, false); i++) {
+        if (i < 300) {
+            nanosleep(&(struct timespec){ 0, 100000000 }, NULL);
+            continue;
+        }
         die("this server has no key yet: is the service running?");
+    }
     hash256(fingerprint, pk, PK_SIZE);
     key_code(code, fingerprint);
     printf("This server's code: %s\n", code);
