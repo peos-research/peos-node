@@ -36,6 +36,10 @@ opens no port. If your `sshd_config` has `AllowUsers` or `AllowGroups`, add
 | `peos-node code` | this server's code, to compare on the laptop |
 | `sudo peos-node uninstall` | stops and removes the program and the service |
 
+Several laptops can use one server at the same time, each with its own
+`allow` line, signing keys and files. The limits are for all of them
+together, and each of them can change those limits.
+
 The laptop may change the limits too. `install --max-cpu 2 --max-memory 1G`
 sets the most it can choose.
 
@@ -63,3 +67,9 @@ disk space for at most 1 GiB of programs for each laptop.
 does one connection, `job.c` and `sandbox.c` one job, `limits.c` the
 control groups, `store.c` the keys and files, `main.c` the commands.
 `make test` runs the tests as an ordinary user.
+
+## Licence
+
+Copyright (C) 2026 Vladimir Osipov. GNU General Public License, version 3
+or (at your option) any later version: [LICENSE](LICENSE). The projects in
+`third_party/` keep their own licences.
