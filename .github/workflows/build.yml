@@ -1,0 +1,31 @@
+# Builds and tests every push; for a tag v*, makes a release with the
+# program and its SHA-256.
+name: build
+on: [push, pull_request]
+permissions:
+  contents: read
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - run: make -j"$(nproc)" CFLAGS="-O2"
+      - run: strip build/peos-node && sha256sum build/peos-node
+      - run: sudo loginctl enable-linger "$USER" && XDG_RUNTIME_DIR=/run/user/$(id -u) make test CFLAGS="-O2"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: peos-node
+          path: build/peos-node
+  release:
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: build
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+      - run: |
+          cd peos-node && sha256sum peos-node > peos-node.sha256
+          gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" peos-node peos-node.sha256
+        env:
+          GH_TOKEN: ${{ github.token }}

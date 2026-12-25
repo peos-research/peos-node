@@ -1,0 +1,65 @@
+# peos-node
+
+Lends some of a Linux machine's processors and memory to a laptop that runs
+PEOS. The laptop sends signed programs; peos-node runs them in a sandbox,
+inside limits you set. The machine keeps its own system.
+
+Status: first version. Jobs compute and talk to the laptop; nothing else.
+
+## Install
+
+You need Linux 5.14 or later with systemd and cgroup v2, an x86-64-v3
+processor (AVX2), and an SSH server. On the laptop, `machine add HOST`
+prints these lines with the right values:
+
+    curl -LO https://github.com/peos-research/peos-node/releases/download/v0.1.0/peos-node
+    echo "HASH  peos-node" | sha256sum -c && chmod +x peos-node
+    sudo ./peos-node install --cpu 1 --memory 512M
+    sudo peos-node allow laptop FINGERPRINT --ssh "ssh-ed25519 AAAA... laptop"
+
+Or build it: `make` (a C compiler and a static C library), then
+`sudo build/peos-node install ...`.
+
+`install` makes the user `peos-node`, `/etc/peos-node`,
+`/var/lib/peos-node`, `/usr/local/bin/peos-node` and a systemd service. It
+opens no port. If your `sshd_config` has `AllowUsers` or `AllowGroups`, add
+`peos-node` there.
+
+## Use
+
+| Command | |
+|---|---|
+| `sudo peos-node limit --cpu 2 --memory 1G` | changes the limits, also for what runs now |
+| `sudo peos-node status` | limits and use |
+| `sudo peos-node allow NAME FINGERPRINT` | lets a laptop in; again: it may name new signing keys |
+| `sudo peos-node remove NAME` | puts a laptop out, stops its jobs, deletes its files |
+| `peos-node code` | this server's code, to compare on the laptop |
+| `sudo peos-node uninstall` | stops and removes the program and the service |
+
+The laptop may change the limits too. `install --max-cpu 2 --max-memory 1G`
+sets the most it can choose.
+
+## What it protects
+
+* **The machine from the programs.** A job has no privileges, no network
+  and no files, and may make only the system calls in `sandbox.c`: none
+  takes a path, opens a socket or starts a program. The service itself is
+  an ordinary user without network access.
+* **You from strangers.** The SSH key only starts `peos-node serve`. Behind
+  it the laptop must prove its ML-DSA-87 key, and only programs signed with
+  ML-DSA-87 and SLH-DSA by the keys it named the first time are kept.
+* **The laptop from the machine: no.** Root here can read the jobs' memory
+  and change their results.
+
+The machine's own programs come first: jobs get processor time that nothing
+else wants, and are the first to go when the machine runs out of memory.
+
+The limits are for the jobs. peos-node itself needs a few MiB more, and
+disk space for at most 1 GiB of programs for each laptop.
+
+## How
+
+[PROTOCOL.md](PROTOCOL.md) says what goes over the wire. `connection.c`
+does one connection, `job.c` and `sandbox.c` one job, `limits.c` the
+control groups, `store.c` the keys and files, `main.c` the commands.
+`make test` runs the tests as an ordinary user.
