@@ -4,6 +4,7 @@
  *
  *     client make DIR             the laptop's key; prints its fingerprint
  *     client test DIR PROGRAM JOB the checks, through `PROGRAM --dir DIR serve`
+ *     client before, client after ... a job left there, the service started anew between them
  */
 #include "../node.h"
 #include <poll.h>
@@ -211,6 +212,211 @@ static uint64_t milliseconds(void)
     return (uint64_t)t.tv_sec * 1000 + (uint64_t)t.tv_nsec / 1000000;
 }
 
+/* ---- jobs that outlive their connection ---- */
+
+static int keep(struct link *l, const struct file *f, const char *args, uint32_t *id)
+{
+    uint8_t *e;
+    CHECK(ask(l, 10, args, (uint32_t)strlen(args), NULL) == S_OK);
+    /* START, with its REPLY's extra: the number */
+    uint8_t m[200] = { 0 };
+    uint32_t n = (uint32_t)strlen(args);
+    memcpy(m + 8, &n, 4);
+    m[12] = 1;
+    memcpy(m + 13, f->hash, 32);
+    memcpy(m + 53, args, n);
+    int s = ask(l, 7, m, 53 + n, &e);
+    memcpy(id, e, 4);
+    return s;
+}
+
+static int with_id(struct link *l, uint8_t type, uint32_t id)
+{
+    return ask(l, type, &id, 4, NULL);
+}
+
+static int attach(struct link *l, uint32_t id, uint64_t from, uint64_t *at)
+{
+    uint8_t m[12], *e;
+    memcpy(m, &id, 4);
+    memcpy(m + 4, &from, 8);
+    int s = ask(l, 11, m, 12, &e);
+    if (!s)
+        memcpy(at, e, 8);
+    return s;
+}
+
+static struct job_entry list[JOBS_MAX];
+static unsigned jobs(struct link *l)
+{
+    static uint8_t m[1] = { 12 };
+    uint8_t *p;
+    uint32_t n;
+    put(l, m, 1);
+    do
+        if (get(l, &p, &n))
+            return 999;
+    while (p[0] != 128);
+    CHECK(n >= 5 && (n - 5) % sizeof(list[0]) == 0 && !p[1]);
+    memcpy(list, p + 5, n - 5);
+    return (n - 5) / (unsigned)sizeof(list[0]);
+}
+
+/* The only job there is reaches the state, within 10 s. */
+static bool becomes(struct link *l, uint8_t state)
+{
+    for (int i = 0; i < 200; i++, usleep(50000))
+        if (jobs(l) == 1 && list[0].state == state)
+            return true;
+    return false;
+}
+
+static bool pattern(const uint8_t *data, uint64_t at, long n)
+{
+    for (long i = 0; i < n; i++)
+        if (data[i] != (uint8_t)((at + (uint64_t)i) * 7 + ((at + (uint64_t)i) >> 12)))
+            return false;
+    return true;
+}
+
+static void taken(struct link *l, uint64_t to)
+{
+    uint8_t m[9] = { 15 };
+    memcpy(m + 1, &to, 8);
+    put(l, m, 9);
+}
+
+static void kept(const struct file *job)
+{
+    static struct link a, b, d;
+    static uint8_t data[20 << 20], big[60000];
+    uint32_t id, other_id, how;
+    int32_t code;
+    uint64_t at;
+    char hex[65], command[700];
+    uint8_t *p, hash[32];
+    uint32_t n;
+
+    /* the laptop goes: the job works on, and another connection gets what it said */
+    CHECK(greet(&b, pk, sk, -1) == S_OK && jobs(&b) == 0);
+    CHECK(greet(&a, pk, sk, -1) == S_OK && keep(&a, job, "n5", &id) == S_OK && id);
+    hang_up(&a);
+    CHECK(jobs(&b) == 1 && list[0].id == id && list[0].state == JOB_RUNS && !strcmp(list[0].title, "n5"));
+    CHECK(with_id(&b, 14, id) == S_BUSY);               /* a running one is not forgotten */
+    CHECK(becomes(&b, JOB_ENDED) && list[0].how == 0 && list[0].code == 7 && list[0].to == 9 && list[0].cpu > 200000);
+    for (int i = 0; i < 2; i++) {                       /* twice: nothing goes before it is forgotten */
+        CHECK(attach(&b, id, 0, &at) == S_OK && at == 0);
+        CHECK(hear(&b, data, 100, 0, &how, &code) == 9 && !memcmp(data, "RESULT 42", 9) && how == 0 && code == 7);
+    }
+    CHECK(attach(&b, id, 5, &at) == S_OK && at == 5 && hear(&b, data, 100, 0, &how, &code) == 4 && !memcmp(data, "T 42", 4));
+    CHECK(with_id(&b, 14, id) == S_OK && jobs(&b) == 0 && with_id(&b, 14, id) == S_NO_FILE);
+    CHECK(attach(&b, id, 0, &at) == S_NO_FILE && with_id(&b, 13, id) == S_NO_FILE);
+
+    /* the laptop sleeps, its connection still there: a job that talks is not held up; taken over */
+    CHECK(greet(&a, pk, sk, -1) == S_OK && keep(&a, job, "b6", &id) == S_OK);
+    CHECK(hear(&a, data, sizeof(data), 1, &how, &code) > 0);
+    CHECK(becomes(&b, JOB_ENDED) && list[0].to == 6 << 20 && list[0].code == 5);
+    CHECK(attach(&b, id, 1000000, &at) == S_OK && at == 1000000);
+    CHECK(hear(&b, data, sizeof(data), 0, &how, &code) == (6 << 20) - 1000000 && pattern(data, at, (6 << 20) - 1000000) && code == 5);
+    hang_up(&a);
+    CHECK(with_id(&b, 14, id) == S_OK);
+
+    /* one that talks without end waits at 16 MiB; what is taken makes room; a second one takes over */
+    CHECK(greet(&a, pk, sk, -1) == S_OK && keep(&a, job, "b0", &id) == S_OK);
+    CHECK(becomes(&b, JOB_WAITS) && list[0].to >= OUT_MAX && list[0].to < OUT_MAX + (1 << 20));
+    CHECK(greet(&d, pk, sk, -1) == S_OK && attach(&d, id, 0, &at) == S_OK && at == 0);
+    long got = hear(&d, data, sizeof(data), 8 << 20, &how, &code);
+    CHECK(got >= 8 << 20 && pattern(data, 0, got));
+    long rest = hear(&a, big, 0, 0, &how, &code);
+    if (rest < 0 || how != HOW_ELSEWHERE)
+        printf("taken over: %ld bytes, how %u\n", rest, how);
+    CHECK(rest >= 0 && how == HOW_ELSEWHERE);
+    taken(&d, 8 << 20);
+    CHECK(hear(&d, data, sizeof(data), 10 << 20, &how, &code) >= 10 << 20 && pattern(data, (uint64_t)got, 10 << 20));
+    CHECK(jobs(&b) == 1 && list[0].from == 8 << 20);
+    hang_up(&d);
+    CHECK(attach(&b, id, 0, &at) == S_OK && at == 8 << 20 && hear(&b, data, sizeof(data), 1000, &how, &code) >= 1000 &&
+          pattern(data, at, 1000));
+    hang_up(&b);
+    CHECK(greet(&b, pk, sk, -1) == S_OK && with_id(&b, 13, id) == S_OK && jobs(&b) == 1 && list[0].state == JOB_ENDED &&
+          list[0].how == HOW_STOPPED && with_id(&b, 14, id) == S_OK);
+
+    /* one that hangs, with more input waiting for it than fits: stopped from another connection */
+    CHECK(keep(&a, job, "h", &id) == S_OK && hear(&a, data, 1, 1, &how, &code) == 1);
+    big[0] = 8;
+    for (int i = 0; i < 4; i++)
+        put(&a, big, sizeof(big));
+    uint64_t t = milliseconds();
+    CHECK(with_id(&b, 13, id) == S_OK && milliseconds() - t < 2000);
+    CHECK(hear(&a, data, 1, 0, &how, &code) == 0 && how == HOW_STOPPED);
+    CHECK(jobs(&b) == 1 && list[0].state == JOB_ENDED && list[0].how == HOW_STOPPED && with_id(&b, 13, id) == S_OK);
+    CHECK(with_id(&b, 14, id) == S_OK);
+
+    /* another laptop sees none of it */
+    static uint8_t pk2[PK_SIZE], sk2[SK_SIZE];
+    key_make(pk2, sk2);
+    hash256(hash, pk2, PK_SIZE);
+    hex_of(hex, hash, 32);
+    snprintf(command, sizeof(command), "%s --dir %s allow second %s >/dev/null", program, dir, hex);
+    CHECK(system(command) == 0);
+    CHECK(keep(&a, job, "h", &id) == S_OK && greet(&d, pk2, sk2, -1) == S_OK && jobs(&d) == 0);
+    CHECK(with_id(&d, 13, id) == S_NO_FILE && with_id(&d, 14, id) == S_NO_FILE && attach(&d, id, 0, &at) == S_NO_FILE);
+    hang_up(&d);
+
+    /* root does, by its number; a title's bytes that a terminal would obey are not kept */
+    CHECK(jobs(&b) == 1 && list[0].state == JOB_RUNS);
+    snprintf(command, sizeof(command), "%s --dir %s jobs | grep -q '^%u.runs.*h$' && %s --dir %s stop %u >/dev/null",
+             program, dir, id, program, dir, id);
+    CHECK(system(command) == 0);
+    CHECK(jobs(&b) == 1 && list[0].how == HOW_STOPPED && with_id(&b, 14, id) == S_OK);
+    CHECK(hear(&a, data, 1, 0, &how, &code) >= 0 && how == HOW_STOPPED);
+    CHECK(ask(&a, 10, "x\033[2J", 5, NULL) == S_OK && start(&a, job, "n0", 0) == S_OK);
+    CHECK(jobs(&b) == 1 && !strcmp(list[0].title, "x?[2J"));
+    other_id = list[0].id;
+    CHECK(other_id > id && becomes(&b, JOB_ENDED) && with_id(&b, 14, other_id) == S_OK);
+    CHECK(hear(&a, data, sizeof(data), 0, &how, &code) == 9);
+
+    /* it answers a laptop that asks whether it is still there; a bad size is no job */
+    uint8_t alive = 16;
+    put(&a, &alive, 1);
+    CHECK(!get(&a, &p, &n) && n == 1 && p[0] == 131);
+    CHECK(ask(&a, 13, "xy", 2, NULL) == S_BAD_REQUEST && ask(&a, 11, "xy", 2, NULL) == S_BAD_REQUEST &&
+          ask(&a, 10, "", 0, NULL) == S_BAD_REQUEST);
+    hang_up(&a);
+    hang_up(&b);
+}
+
+/* Before and after the script starts the service anew. */
+static void left(const char *job_path, bool after)
+{
+    static struct link a;
+    static struct file job;
+    static uint8_t keys[1 + sizeof(signer)], data[100];
+    uint32_t id, how;
+    int32_t code;
+    uint64_t at;
+
+    CHECK(greet(&a, pk, sk, -1) == S_OK);
+    if (!after) {
+        job.data = malloc(1 << 20);
+        job.size = (uint64_t)file_read(job_path, job.data, 1 << 20);
+        sign_file(&job, signer_sk, signer_slh);
+        keys[0] = 1;
+        memcpy(keys + 1, &signer, sizeof(signer));
+        CHECK(ask(&a, 2, keys, sizeof(keys), NULL) == S_OK && send_file(&a, &job) == S_OK);
+        CHECK(keep(&a, &job, "n0", &id) == S_OK && hear(&a, data, 100, 0, &how, &code) == 9);
+        CHECK(keep(&a, &job, "h", &id) == S_OK && hear(&a, data, 1, 1, &how, &code) == 1);
+        return;
+    }
+    CHECK(jobs(&a) == 2 && list[0].state == JOB_ENDED && list[0].how == 0 && list[0].code == 7);
+    CHECK(list[1].state == JOB_ENDED && list[1].how == HOW_LOST);
+    for (int i = 0; i < 2; i++) {
+        id = list[i].id;
+        CHECK(attach(&a, id, 0, &at) == S_OK && hear(&a, data, 100, 0, &how, &code) == (i ? 1 : 9) && how == (i ? HOW_LOST : 0));
+        CHECK(with_id(&a, 14, id) == S_OK);
+    }
+}
+
 static double work_rate(struct link *l)         /* the 'c' job's work in the next second */
 {
     uint64_t v[5], sum = 0;
@@ -317,6 +523,8 @@ static void test(const char *job_path)
         CHECK(how == 1 && (code == SIGSYS || (*c == 'i' && code == SIGSEGV)));
     }
 
+    kept(&job);
+
     /* memory: the job's own maximum, then the limit for all */
     CHECK(start(&a, &job, "m", 20ull << 20) == S_OK);
     long got = hear(&a, data, sizeof(data), 0, &how, &code);
@@ -389,6 +597,8 @@ static void test(const char *job_path)
 
     /* the one the script removes next: it must be put out by itself */
     CHECK(greet(&a, pk, sk, -1) == S_OK);
+    CHECK(greet(&b, pk, sk, -1) == S_OK && keep(&b, &job, "h", &how) == S_OK);
+    hang_up(&b);                                        /* and a job it left */
     CHECK(start(&a, &job, "e", 0) == S_OK);
     char command[600];
     snprintf(command, sizeof(command), "%s --dir %s remove tester >/dev/null", program, dir);
@@ -428,7 +638,10 @@ int main(int argc, char **argv)
         slh_keygen_internal(signer_slh, signer.slh, seed, seed + 16, seed + 32, &slh_dsa_sha2_128s) ||
         slh_keygen_internal(other_slh, other.slh, seed + 48, seed + 64, seed + 80, &slh_dsa_sha2_128s))
         return 1;
-    test(argv[4]);
+    if (!strcmp(argv[1], "test"))
+        test(argv[4]);
+    else
+        left(argv[4], !strcmp(argv[1], "after"));
     printf("%d checks, %d failed\n", checks, failed);
     return failed != 0;
 }

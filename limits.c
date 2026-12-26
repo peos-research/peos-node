@@ -2,7 +2,7 @@
  * What all jobs together may use, by the kernel's control groups (version
  * 2). The service has a part of the tree for its own (Delegate= in its
  * unit); under it, `node` holds peos-node's processes and `jobs` a group
- * for each job, named by its start time and the connection it belongs to:
+ * for each job, named by its start time and its keeper:
  *
  *     .../peos-node.service/node
  *     .../peos-node.service/jobs/<time>-<pid>
@@ -193,6 +193,19 @@ void limits_info(struct info *i)
         closedir(d);
 }
 
+void group_use(const char *group, uint64_t *cpu, uint64_t *memory)
+{
+    char path[600], text[1024];
+    unsigned long long v = 0;
+
+    snprintf(path, sizeof(path), "%s/cpu.stat", group);
+    int n = file_read(path, text, sizeof(text) - 1);
+    text[n > 0 ? n : 0] = 0;
+    if (sscanf(text, "usage_usec %llu", &v) == 1)
+        *cpu = v;
+    *memory = value_read(group, "memory.current");
+}
+
 int group_make(char group[300], uint64_t memory)
 {
     struct timespec t;
@@ -219,7 +232,7 @@ void group_end(const char *group)
         nanosleep(&(struct timespec){ 0, 5000000 }, NULL);
 }
 
-/* After a connection's process ended, however it did: its jobs go. owner 0: everybody's (a new start). */
+/* After a keeper's process ended, however it did: its job goes. owner 0: everybody's (a new start). */
 void groups_clean(pid_t owner)
 {
     char tail[24], path[600];

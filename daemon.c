@@ -1,5 +1,5 @@
 /*
- * The service: one process for each connection. A new stream says what it
+ * The service: one process for each connection, and one for each job (keeper.c). A new stream says what it
  * is with its first byte: 'S' the laptop's (from `peos-node serve`), 'A'
  * root's command (from `peos-node limit` and `status`).
  */
@@ -10,6 +10,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/prctl.h>
 #include <sys/socket.h>
 #include <sys/stat.h>
 #include <sys/un.h>
@@ -30,7 +31,31 @@ static int listen_here(void)
     return fd;
 }
 
-/* "limit CPU MEMORY CPU-CEILING MEMORY-CEILING" or "status": a line back. */
+/* The jobs of all laptops, a line each, for root. */
+static void admin_jobs(int fd)
+{
+    static struct job_entry list[JOBS_MAX * 16];
+    static const char *const how[] = { "exited", "killed by signal", "out of memory", "stopped", "", "stopped, nobody asked for it", "lost" };
+    char line[400];
+    unsigned n = kept_list(NULL, list, sizeof(list) / sizeof(list[0]));
+
+    for (unsigned i = 0; i < n; i++) {
+        const struct job_entry *e = &list[i];
+        char state[60];
+        if (e->state != JOB_ENDED)
+            snprintf(state, sizeof(state), "%s", e->state == JOB_RUNS ? "runs" : "waits, its output is full");
+        else if (e->how <= HOW_SIGNAL)
+            snprintf(state, sizeof(state), "%s %d", how[e->how], e->code);
+        else
+            snprintf(state, sizeof(state), "%s", e->how <= HOW_LOST ? how[e->how] : "ended");
+        int k = snprintf(line, sizeof(line), "%u\t%s\t%llu.%llu s of CPU\t%llu MiB\t%s\n", e->id, state,
+                         (unsigned long long)e->cpu / 1000000, (unsigned long long)e->cpu / 100000 % 10,
+                         (unsigned long long)e->memory >> 20, e->title);
+        write_full(fd, line, (size_t)k);
+    }
+}
+
+/* "limit CPU MEMORY" or "status": a line back; "jobs": a line each; "stop ID": "ok" or why not. */
 static void admin(int fd)
 {
     char line[200], out[400];
@@ -49,6 +74,16 @@ static void admin(int fd)
     if (n <= 0)
         return;
     line[n] = 0;
+    if (!strcmp(line, "jobs")) {
+        admin_jobs(fd);
+        return;
+    }
+    if (sscanf(line, "stop %u", &cpu) == 1) {
+        enum status s = kept_stop(NULL, cpu);
+        const char *said = !s ? "ok stopped\n" : s == S_NO_FILE ? "there is no such job\n" : "it does not end\n";
+        write_full(fd, said, strlen(said));
+        return;
+    }
     if (sscanf(line, "limit %u %llu", &cpu, &memory) == 2) {
         enum status s = limits_set(cpu, memory);
         if (s) {
@@ -69,13 +104,13 @@ int daemon_main(const struct limits *first)
 {
     static uint8_t pk[PK_SIZE], sk[SK_SIZE];
     static struct { pid_t pid; } running[CONNECTIONS_MAX];
-    const char *dirs[] = { "trust", "files" };
+    const char *dirs[] = { "trust", "files", "jobs" };
     char path[300];
     unsigned count = 0;
 
     tests = strcmp(paths.state, "/var/lib/peos-node") != 0;
     umask(077);
-    for (int i = 0; i < 2; i++) {
+    for (int i = 0; i < 3; i++) {
         snprintf(path, sizeof(path), "%s/%s", paths.state, dirs[i]);
         if (mkdir(path, 0700) && errno != EEXIST)
             die("%s: %s", path, strerror(errno));
@@ -86,6 +121,8 @@ int daemon_main(const struct limits *first)
     if (limits_start(first))
         return 1;
     groups_clean(0);
+    kept_clean(true);
+    prctl(PR_SET_CHILD_SUBREAPER, 1);   /* a keeper outlives its connection, and then ends here */
 
     int fd = listen_here();
     note("ready");
@@ -95,12 +132,15 @@ int daemon_main(const struct limits *first)
         pid_t pid;
 
         poll(&p, 1, 500);
-        while ((pid = waitpid(-1, &status, WNOHANG)) > 0)
-            for (unsigned i = 0; i < count; i++)
-                if (running[i].pid == pid) {
-                    running[i] = running[--count];
-                    groups_clean(pid);
-                }
+        while ((pid = waitpid(-1, &status, WNOHANG)) > 0) {
+            unsigned i = 0;
+            while (i < count && running[i].pid != pid)
+                i++;
+            if (i < count)
+                running[i] = running[--count];
+            else
+                groups_clean(pid);              /* a keeper, or a job whose keeper is gone */
+        }
         if (!(p.revents & POLLIN))
             continue;
         int c = accept4(fd, NULL, NULL, SOCK_CLOEXEC);

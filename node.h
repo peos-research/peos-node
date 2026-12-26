@@ -47,6 +47,46 @@ struct info {                                   /* on the wire, PROTOCOL.md 3 */
 };
 _Static_assert(sizeof(struct info) == 72, "struct info");
 
+/* A job that outlives its connection: keeper.c. */
+#define JOBS_MAX         64                     /* of one laptop, the ended ones it has not taken yet too */
+#define OUT_MAX          (16ull << 20)          /* what a job said and nobody took: then it waits */
+#define ALONE_DAYS       7                      /* a job nobody asked for in so long is stopped */
+#define KEPT_DAYS        30                     /* what an ended one left goes after */
+#define TITLE_MAX        96
+enum { JOB_RUNS, JOB_ENDED, JOB_WAITS };        /* on the wire; WAITS: runs, but its output is full */
+enum { HOW_EXITED, HOW_SIGNAL, HOW_MEMORY, HOW_STOPPED, HOW_ELSEWHERE, HOW_ALONE, HOW_LOST };
+
+struct job_entry {                              /* on the wire, PROTOCOL.md 3 */
+    uint32_t id;
+    uint8_t  state, how, reserved[2];
+    int32_t  code;
+    uint32_t reserved2;
+    uint64_t started, ended, cpu, memory, from, to;
+    char     title[TITLE_MAX];
+};
+_Static_assert(sizeof(struct job_entry) == 160, "struct job_entry");
+
+struct job_record {
+    uint32_t version, id, keep, state, how;
+    int32_t  code;
+    uint64_t started, ended;                    /* seconds since 1970 */
+    uint64_t cpu;                               /* microseconds, when it ended */
+    uint64_t base;                              /* taken by the laptop up to here */
+    uint8_t  laptop[HASH_SIZE];
+    char     title[TITLE_MAX], group[300];
+};
+
+/* What START says, and KEEP before it. */
+struct start {
+    int      files[JOB_FILES_MAX];
+    uint64_t sizes[JOB_FILES_MAX], entry_offset, memory;
+    unsigned file_count;
+    uint32_t args_len;
+    bool     keep;
+    char     title[TITLE_MAX];
+    uint8_t  args[ARGS_MAX];
+};
+
 struct trust { uint32_t count; struct { uint8_t mldsa[PK_SIZE], slhdsa[SLH_PK_SIZE]; } key[TRUST_MAX]; };
 
 /* util.c */
@@ -85,6 +125,7 @@ void limits_info(struct info *i);
 int  group_make(char group[300], uint64_t memory);              /* for one job */
 void group_end(const char *group);
 void groups_clean(pid_t owner);
+void group_use(const char *group, uint64_t *cpu, uint64_t *memory);     /* microseconds, bytes */
 
 /* job.c */
 struct job { pid_t pid; int pidfd, channel; char group[300]; };
@@ -95,7 +136,20 @@ int  job_end(struct job *j, uint32_t *how, int32_t *code);      /* after pidfd i
 __attribute__((noreturn)) void job_main(void);                  /* the new process, before its program */
 int  sandbox_enter(void);
 
-/* serve.c, connection.c, admin.c */
+/* keeper.c. laptop NULL: any laptop's (root asks) */
+__attribute__((noreturn)) void keeper(const struct start *s, const uint8_t laptop[HASH_SIZE], const char *name, int client);
+int  record_read(uint32_t id, struct job_record *r);
+int  out_open(uint32_t id);
+enum status kept_find(const uint8_t *laptop, uint32_t id, struct job_record *r);
+int  kept_attach(uint32_t id);                  /* the keeper's socket; -1: the job is over */
+enum status kept_stop(const uint8_t *laptop, uint32_t id);
+enum status kept_forget(const uint8_t *laptop, uint32_t id);
+unsigned kept_list(const uint8_t *laptop, struct job_entry *out, unsigned max);
+void kept_remove(uint32_t id);
+void kept_remove_all(const uint8_t laptop[HASH_SIZE]);          /* the ended ones */
+void kept_clean(bool start);                    /* old ones; start: the service starts, so none runs */
+
+/* daemon.c, connection.c */
 int  serve(void);
 int  daemon_main(const struct limits *first);
 void connection(int fd);

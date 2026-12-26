@@ -56,6 +56,27 @@ __attribute__((force_align_arg_pointer)) void _start(const struct job_start *j)
                 next += 200;
             }
         }
+    case 'n':                           /* works for some tenths of a second, then says a result */
+        for (uint64_t end = now() + (uint64_t)(args[1] - '0') * 100; now() < end;)
+            ;
+        call(SYS_write, j->channel, (long)"RESULT 42", 9, 0, 0, 0);
+        leave(7);
+    case 'b': {                         /* talks: N MiB of a pattern (0: without end), then ends */
+        uint64_t at = 0, end = (uint64_t)(args[1] - '0') << 20;
+        while (!end || at < end) {
+            for (int i = 0; i < 4096; i++)
+                data[i] = (char)((at + (uint64_t)i) * 7 + ((at + (uint64_t)i) >> 12));
+            for (long done = 0; done < 4096; done += n)
+                if ((n = call(SYS_write, j->channel, (long)data + done, 4096 - done, 0, 0, 0)) <= 0)
+                    leave(8);
+            at += 4096;
+        }
+        leave(5);
+    }
+    case 'h':                           /* hangs: reads nothing, ends never */
+        call(SYS_write, j->channel, (long)"h", 1, 0, 0, 0);
+        for (;;)
+            ;
     case 'w':                           /* writes to a file it was given */
         leave((long)call(SYS_mmap, 0, 4096, PROT_READ | PROT_WRITE, MAP_SHARED, j->file[0], 0) < 0 ? 3 : 4);
     /* each of these must end the job at once */

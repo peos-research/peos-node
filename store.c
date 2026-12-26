@@ -102,6 +102,9 @@ void laptop_forget(const uint8_t laptop[HASH_SIZE], bool files_too)
 {
     char dir[400], path[700];
 
+    if (files_too)
+        kept_remove_all(laptop);
+
     own_path(path, sizeof(path), "trust", laptop);
     unlink(path);
     own_path(dir, sizeof(dir), "files", laptop);

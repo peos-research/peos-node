@@ -26,6 +26,8 @@ static const char usage[] =
     "       peos-node remove NAME\n"
     "       peos-node limit [--cpu N] [--memory SIZE]\n"
     "       peos-node status\n"
+    "       peos-node jobs                 what runs, and what ended and is not taken yet\n"
+    "       peos-node stop NUMBER          stops a job\n"
     "       peos-node code\n"
     "       peos-node uninstall\n"
     "\n"
@@ -362,7 +364,8 @@ static int remove_laptop(int argc, char **argv)
     return 0;
 }
 
-static int admin(const char *command, char *answer, size_t cap)
+/* The service, with a command of root's sent. */
+static int ask(const char *command)
 {
     struct sockaddr_un a = { .sun_family = AF_UNIX };
     int s = socket(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0);
@@ -375,6 +378,12 @@ static int admin(const char *command, char *answer, size_t cap)
     }
     write_full(s, "A", 1);
     write_full(s, command, strlen(command));
+    return s;
+}
+
+static int admin(const char *command, char *answer, size_t cap)
+{
+    int s = ask(command);
     ssize_t n = read(s, answer, cap - 1);
     answer[n > 0 ? n : 0] = 0;
     close(s);
@@ -415,6 +424,33 @@ static int limit_or_status(int argc, char **argv, bool set)
     of(b, sizeof(b), ceiling, 1);
     printf("Memory  %s (the most a laptop may set: %s)\n", a, b);
     printf("In use  %llu MiB by %u job%s\n", used >> 20, jobs, jobs == 1 ? "" : "s");
+    return 0;
+}
+
+static int jobs(void)
+{
+    char text[4096];
+    ssize_t n;
+    bool any = false;
+    int s = ask("jobs");
+    while ((n = read(s, text, sizeof(text))) > 0)
+        any = !write_full(1, text, (size_t)n);
+    if (!any)
+        printf("No jobs.\n");
+    return 0;
+}
+
+static int stop(int argc, char **argv)
+{
+    char command[40], answer[200];
+    if (argc != 1 || !argv[0][0] || argv[0][strspn(argv[0], "0123456789")] || strlen(argv[0]) > 10)
+        die("stop takes a job's number (peos-node jobs)");
+    snprintf(command, sizeof(command), "stop %s", argv[0]);
+    if (admin(command, answer, sizeof(answer))) {
+        answer[strcspn(answer, "\n")] = 0;
+        die("job %s: %s", argv[0], answer[0] ? answer : "no answer");
+    }
+    printf("Job %s is stopped.\n", argv[0]);
     return 0;
 }
 
@@ -461,6 +497,10 @@ int main(int argc, char **argv)
         return limit_or_status(argc, argv, true);
     if (!strcmp(what, "status"))
         return limit_or_status(0, NULL, false);
+    if (!strcmp(what, "jobs"))
+        return jobs();
+    if (!strcmp(what, "stop"))
+        return stop(argc, argv);
     if (!strcmp(what, "code")) {
         print_code();
         return 0;

@@ -56,8 +56,8 @@ The server closes a connection that has not sent R2 within 30 seconds. R3 is
 ## 3. Messages
 
 Each record after R2 is one message: `u8 type`, then its fields. The laptop
-sends one request at a time and waits for its REPLY; TO_JOB has none. DATA
-and EXIT from the server may come at any time once a job runs, also between
+sends one request at a time and waits for its REPLY; TO_JOB, TAKEN and ALIVE
+have none. FROM_JOB and EXIT from the server may come at any time once a job runs, also between
 a request and its REPLY.
 
 | Type | Laptop to server | Fields | REPLY's extra |
@@ -71,17 +71,31 @@ a request and its REPLY.
 | 7 | START | `u64 memory` (0: the limit), `u32 args_len`, `u8 n` (1 to 8), n times hash (32), `u64 entry_offset`, then the args (up to 49,152) | |
 | 8 | TO_JOB | bytes for the job | none sent |
 | 9 | STOP | | |
+| 10 | KEEP | a title for people (1 to 95 bytes): the next START's job goes on without this connection | that START's: `u32 id` |
+| 11 | ATTACH | `u32 id`, `u64 from`: this connection has that job, and its output from there on | `u64 at` |
+| 12 | JOBS | | n times `struct job_entry` |
+| 13 | KILL | `u32 id` | |
+| 14 | FORGET | `u32 id` | |
+| 15 | TAKEN | `u64 offset`: the laptop has the output up to there | none sent |
+| 16 | ALIVE | | none sent; HERE |
 
 | Type | Server to laptop | Fields |
 |---|---|---|
 | 128 | REPLY | `u32 status`, then the extra, or a line of text saying why |
 | 129 | FROM_JOB | bytes from the job |
-| 130 | EXIT | `u32 how` (0 exited, 1 killed by a signal, 2 out of memory, 3 stopped), `i32 code` |
+| 130 | EXIT | `u32 how` (0 exited, 1 killed by a signal, 2 out of memory, 3 stopped, and of a kept job: 4 another connection has it now, 5 nobody asked for it, 6 lost), `i32 code` |
+| 131 | HERE | the answer to ALIVE |
 
 `struct info`, 72 bytes: `u32 version` (1), `u32 cpus` (this machine's), `u64
 memory` (this machine's), `u32 cpu_limit`, `u32 cpu_ceiling` (thousandths; 0:
 none), `u64 memory_limit`, `u64 memory_ceiling` (0: none), `u64 memory_used`
 (by jobs), `u32 jobs`, `u32 trusted` (keys of this laptop), 16 zero bytes.
+
+`struct job_entry`, 160 bytes: `u32 id`, `u8 state` (0 runs, 1 ended, 2 waits:
+its output is full), `u8 how` and, after 2 zero bytes, `i32 code` as EXIT's,
+4 zero bytes, `u64 started`, `u64 ended` (seconds since 1970, 0: runs), `u64
+cpu` (microseconds), `u64 memory` (bytes), `u64 from`, `u64 to` (the output
+kept here), the title (96 bytes, a zero at its end).
 
 Status: 0 ok, 1 not-allowed, 2 bad-request, 3 no-such-file, 4 bad-signature,
 5 over-limit, 6 busy (a job runs on this connection), 7 trust-differs,
@@ -96,7 +110,7 @@ Status: 0 ok, 1 not-allowed, 2 bad-request, 3 no-such-file, 4 bad-signature,
 * **START** runs a job: one per connection; a laptop opens more connections
   for more jobs. The first file holds a static x86-64 ELF executable at
   `entry_offset`; section 4 says how it starts. The others are for it to
-  read. Closing the connection stops the job.
+  read. Closing the connection stops the job, unless it is kept (section 5).
 * **LIMIT** sets what all jobs together may use, also for those that run. A
   value above the ceiling is `over-limit`. When jobs use more memory than
   the new limit the newest are stopped (EXIT, how 2) until they fit.
@@ -113,3 +127,30 @@ files, all read-only in memory; the job's memory limit; its CPUs. It leaves
 with `exit_group`. Status 125 before anything was read from the channel
 means "an address I need is taken": the server starts it again, up to 8
 times, with another layout.
+
+## 5. Kept jobs
+
+After KEEP a job belongs to the laptop and not to the connection. It has a
+number, never used twice, and a process of its own here (`keeper.c`) that
+reads what it says into a file. The output is counted in bytes from the
+job's start; a connection sends it from the file, and may end at any time.
+
+* **ATTACH** takes the job to this connection: the output from `from` on, or
+  from the first byte still kept (`at`), then what comes, then EXIT, also
+  when the job ended long ago. A job has one connection at a time: the one
+  before gets EXIT, how 4, and the job goes on.
+* **TAKEN** frees the output before `offset`. A job whose output is 16 MiB
+  ahead of that waits (state 2) until some was taken.
+* **EXIT** does not end a kept job's entry. It stays, with its output, until
+  **FORGET** (`busy` while it runs) or for 30 days.
+* **KILL** ends a job from any connection of the laptop; so does STOP on the
+  one that has it. A job no connection had for 7 days is stopped (how 5).
+* **JOBS** lists the laptop's own jobs, never another laptop's. It may have
+  64, the ended ones too; one more is `busy`.
+* When this service or the machine stops, its jobs end; they are listed as
+  lost (how 6), with the output they had.
+* **ALIVE** is for a laptop that heard nothing for a while: a connection
+  whose other end is gone looks like a job that says nothing.
+
+A server without these messages answers KEEP with bad-request, and the
+laptop goes on without it: the job ends with its connection.

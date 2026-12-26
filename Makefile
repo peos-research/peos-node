@@ -6,7 +6,7 @@ ALL      = -std=gnu11 -D_GNU_SOURCE -static-pie -fPIE -fstack-protector-strong -
 PQ       = -DMLK_CONFIG_PARAMETER_SET=1024 -DMLK_CONFIG_NAMESPACE_PREFIX=peos_node_mlkem \
            -DMLD_CONFIG_PARAMETER_SET=87 -DMLD_CONFIG_NAMESPACE_PREFIX=peos_node_mldsa
 SLH      = sha2_256 sha2_512 sha3_api sha3_f1600 slh_dsa slh_sha2 slh_shake
-SRC      = main util store limits job sandbox connection daemon crypto
+SRC      = main util store limits job sandbox keeper connection daemon crypto
 BUILD   ?= build
 OBJ      = $(SRC:%=$(BUILD)/%.o) $(BUILD)/mlkem_native.o $(BUILD)/mldsa_native.o $(BUILD)/monocypher.o \
            $(SLH:%=$(BUILD)/slh/%.o)
