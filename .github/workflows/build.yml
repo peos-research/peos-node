@@ -27,7 +27,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        runner: [1, 2, 3, 4, 5, 6]
+        runner: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, busy1, busy2, busy3]
     steps:
       - uses: actions/checkout@v4
       - run: make -j"$(nproc)" CFLAGS="-O2"
@@ -35,13 +35,14 @@ jobs:
       - run: |
           export XDG_RUNTIME_DIR=/run/user/$(id -u)
           bad=0
-          for i in $(seq 12); do
+          case ${{ matrix.runner }} in busy*) for i in 1 2 3 4; do (while :; do :; done) & done ;; esac
+          for i in $(seq 30); do
               make test CFLAGS="-O2" > test.log 2>&1 && continue
               bad=$((bad + 1))
               cat test.log
               echo "::error::run $i, $(grep -m1 'model name' /proc/cpuinfo): $(tail -n 25 test.log | sed 's/%/%25/g' | awk '{ printf "%s%%0A", $0 }')"
           done
-          echo "::notice::$bad of 12 failed"
+          echo "::notice::$bad of 30 failed"
           [ $bad = 0 ]
   release:
     if: startsWith(github.ref, 'refs/tags/v')
