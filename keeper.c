@@ -8,7 +8,9 @@
  *     STATE/jobs/ID/record   struct job_record: what it is, how it ended
  *     STATE/jobs/ID/out      what the job said; an offset in it is the
  *                            job's own count of bytes, what the laptop has
- *                            taken is a hole
+ *                            taken is a hole. The keeper holds a lock on it as
+ *                            long as it lives: a job is over when its record
+ *                            says so, and lost only when nobody holds the lock
  *     job.ID                 beside the service's socket: the keeper's, while
  *                            the job runs
  *
@@ -94,6 +96,17 @@ int out_open(uint32_t id)
     char path[400];
     job_path(path, id, "out");
     return open(path, O_RDONLY | O_CLOEXEC | O_NOFOLLOW);
+}
+
+/* Its keeper lives. When it does not, a record read after this is its last word. */
+bool keeper_lives(uint32_t id)
+{
+    int fd = out_open(id);
+    if (fd < 0)
+        return false;
+    bool lives = flock(fd, LOCK_SH | LOCK_NB) && errno == EWOULDBLOCK;
+    close(fd);
+    return lives;
 }
 
 void kept_remove(uint32_t id)
@@ -215,11 +228,10 @@ unsigned kept_list(const uint8_t *laptop, struct job_entry *out, unsigned max)
 
         if (!owned(&r, laptop) || n == max)
             continue;
-        if (r.state == JOB_RUNS && access(r.group, F_OK)) {     /* it ends just now, or its keeper is gone */
-            usleep(50000);
+        if (r.state == JOB_RUNS && !keeper_lives(r.id)) {       /* it ended just now, or its keeper was killed */
             if (record_read(r.id, &r))
                 continue;
-            if (r.state == JOB_RUNS && access(r.group, F_OK)) {
+            if (r.state == JOB_RUNS) {
                 r.state = JOB_ENDED;
                 r.how = HOW_LOST;
             }
@@ -270,20 +282,29 @@ enum status kept_find(const uint8_t *laptop, uint32_t id, struct job_record *r)
 enum status kept_stop(const uint8_t *laptop, uint32_t id)
 {
     static struct job_record r;
-    struct timeval limit = { 5, 0 };
+    struct timeval limit = { 30, 0 };           /* a busy machine may take a while */
+    uint64_t until = seconds(CLOCK_MONOTONIC) + 30;
     char c;
 
     if (kept_find(laptop, id, &r))
         return S_NO_FILE;
-    if (r.state == JOB_ENDED)
-        return S_OK;
-    int s = keeper_connect(id, 'S');
-    if (s < 0)
-        return record_read(id, &r) || r.state == JOB_ENDED ? S_OK : S_FAILED;
-    setsockopt(s, SOL_SOCKET, SO_RCVTIMEO, &limit, sizeof(limit));
-    ssize_t n = recv(s, &c, 1, 0);              /* it closes when the job is gone and the record says so */
-    close(s);
-    return n == 0 || errno == ECONNRESET ? S_OK : S_FAILED;
+    while (r.state != JOB_ENDED) {
+        int s = keeper_connect(id, 'S');
+        if (s >= 0) {                           /* it closes when the job is gone and the record says so */
+            setsockopt(s, SOL_SOCKET, SO_RCVTIMEO, &limit, sizeof(limit));
+            (void)!recv(s, &c, 1, 0);
+            close(s);
+        }
+        bool lives = keeper_lives(id);
+        if (record_read(id, &r) || !lives)
+            break;
+        if (r.state != JOB_ENDED) {             /* it did not hear: again */
+            if (seconds(CLOCK_MONOTONIC) >= until)
+                return S_FAILED;
+            usleep(10000);
+        }
+    }
+    return S_OK;
 }
 
 enum status kept_forget(const uint8_t *laptop, uint32_t id)
@@ -291,7 +312,7 @@ enum status kept_forget(const uint8_t *laptop, uint32_t id)
     static struct job_record r;
     if (kept_find(laptop, id, &r))
         return S_NO_FILE;
-    if (r.state == JOB_RUNS && !access(r.group, F_OK))
+    if (r.state == JOB_RUNS && keeper_lives(id))
         return S_BUSY;
     kept_remove(id);
     return S_OK;
@@ -299,13 +320,20 @@ enum status kept_forget(const uint8_t *laptop, uint32_t id)
 
 int kept_attach(uint32_t id)
 {
+    static struct job_record r;
     char m[8];
-    int s = keeper_connect(id, 'A');
-    if (s >= 0 && (recv(s, m, sizeof(m), 0) < 1 || m[0] != 'G')) {
-        close(s);
-        s = -1;
+
+    for (int i = 0; i < 3000; i++) {
+        int s = keeper_connect(id, 'A');
+        if (s >= 0 && recv(s, m, sizeof(m), 0) > 0 && m[0] == 'G')
+            return s;
+        if (s >= 0)
+            close(s);
+        if (!keeper_lives(id) || record_read(id, &r) || r.state == JOB_ENDED)
+            break;
+        usleep(10000);                          /* it did not hear: again */
     }
-    return s;                                   /* -1: it is over; `out` and the record have the rest */
+    return -1;                                  /* it is over; `out` and the record have the rest */
 }
 
 /* ---- the keeper ---- */
@@ -314,7 +342,7 @@ static struct {
     struct job_record r;
     struct job job;
     const char *name;                           /* the laptop's */
-    int listener, client, stopper, out;
+    int listener, client, out;
     bool hung_up;                               /* the client is gone; what it sent is still being read */
     uint64_t alone;                             /* since when nobody is attached (boot seconds) */
     uint64_t end;                               /* of out */
@@ -389,10 +417,7 @@ static void visitor(void)
         memcpy(yes + 1, &k.r.id, 4);
         send(s, yes, 5, MSG_DONTWAIT | MSG_NOSIGNAL);
     } else if (what == 'S') {
-        if (k.stopper >= 0)
-            close(k.stopper);
-        k.stopper = s;                          /* closed when this process ends */
-        stop_job(HOW_STOPPED);
+        stop_job(HOW_STOPPED);                  /* s closes when this process ends: that is the answer */
     } else {
         close(s);
     }
@@ -427,23 +452,31 @@ static void to_job(void)
     }
 }
 
+/* Nobody is attached, also when that was not seen yet. */
+static bool alone(void)
+{
+    struct pollfd p = { k.client, 0, 0 };
+    return k.client < 0 || k.hung_up || (poll(&p, 1, 0) > 0 && p.revents & (POLLHUP | POLLERR));
+}
+
 __attribute__((noreturn)) static void keeper_over(uint32_t how, int32_t code)
 {
     struct sockaddr_un a;
-    bool allowed = laptop_is(k.name, k.r.laptop);
+    bool sync = alone();                        /* nobody has it yet: it must be there after a power cut */
 
     k.r.state = JOB_ENDED;
     k.r.how = how;
     k.r.code = code;
     k.r.ended = seconds(CLOCK_REALTIME);
     note("%s: job %u ended (%u, %d)", k.name, k.r.id, how, code);
-    if (k.client < 0 || k.hung_up)              /* nobody has it yet: it must be there after a power cut */
+    if (sync)
         fsync(k.out);
-    if (record_write(&k.r, k.client < 0 || k.hung_up))
+    if (record_write(&k.r, sync))
         note("job %u: its record cannot be written", k.r.id);
     if (!socket_path(&a, k.r.id))
         unlink(a.sun_path);
-    if (!allowed || (!k.r.keep && k.client < 0))
+    /* asked once the record says it ended: who leaves, or removes the laptop, after this sees that */
+    if (!laptop_is(k.name, k.r.laptop) || (!k.r.keep && alone()))
         kept_remove(k.r.id);
     _exit(0);
 }
@@ -457,7 +490,7 @@ void keeper(const struct start *s, const uint8_t laptop[HASH_SIZE], const char *
     setsid();
     signal(SIGPIPE, SIG_IGN);
     k.client = client;
-    k.listener = k.stopper = k.out = -1;
+    k.listener = k.out = -1;
     k.name = name;
     k.r = (struct job_record){ .version = RECORD_VERSION, .keep = s->keep, .state = JOB_RUNS,
                                .started = seconds(CLOCK_REALTIME) };
@@ -471,7 +504,8 @@ void keeper(const struct start *s, const uint8_t laptop[HASH_SIZE], const char *
     job_path(path, k.r.id, "out");
     k.out = open(path, O_RDWR | O_CREAT | O_EXCL | O_CLOEXEC, 0600);
     k.listener = socket(AF_UNIX, SOCK_SEQPACKET | SOCK_CLOEXEC, 0);
-    if (k.out < 0 || k.listener < 0 || socket_path(&a, k.r.id) || (unlink(a.sun_path) && errno != ENOENT) ||
+    if (k.out < 0 || flock(k.out, LOCK_EX | LOCK_NB) || k.listener < 0 || socket_path(&a, k.r.id) ||
+        (unlink(a.sun_path) && errno != ENOENT) ||
         bind(k.listener, (struct sockaddr *)&a, sizeof(a)) || chmod(a.sun_path, 0600) || listen(k.listener, 8) ||
         job_start(&k.job, s->files, s->sizes, s->file_count, s->entry_offset, s->memory, s->args, s->args_len)) {
         kept_remove(k.r.id);

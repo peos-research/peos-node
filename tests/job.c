@@ -17,7 +17,8 @@ static long call(long n, long a, long b, long c, long d, long e, long f)
     return r;
 }
 static void leave(int code) { for (;;) call(SYS_exit_group, code, 0, 0, 0, 0, 0); }
-static uint64_t now(void) { long t[2]; call(SYS_clock_gettime, CLOCK_MONOTONIC, (long)t, 0, 0, 0, 0); return (uint64_t)t[0] * 1000 + (uint64_t)t[1] / 1000000; }
+static uint64_t clock_ms(int clock) { long t[2]; call(SYS_clock_gettime, clock, (long)t, 0, 0, 0, 0); return (uint64_t)t[0] * 1000 + (uint64_t)t[1] / 1000000; }
+static uint64_t now(void) { return clock_ms(CLOCK_MONOTONIC); }
 
 __attribute__((force_align_arg_pointer)) void _start(const struct job_start *j)
 {
@@ -56,8 +57,12 @@ __attribute__((force_align_arg_pointer)) void _start(const struct job_start *j)
                 next += 200;
             }
         }
-    case 'n':                           /* works for some tenths of a second, then says a result */
-        for (uint64_t end = now() + (uint64_t)(args[1] - '0') * 100; now() < end;)
+    case 'g':                           /* as 'n', once it was sent a byte */
+        if (call(SYS_read, j->channel, (long)data, 1, 0, 0, 0) != 1)
+            leave(1);
+        /* fall through */
+    case 'n':                           /* works for some tenths of a second of its own CPU time, then says a result */
+        while (clock_ms(CLOCK_PROCESS_CPUTIME_ID) < (uint64_t)(args[1] - '0') * 100)
             ;
         call(SYS_write, j->channel, (long)"RESULT 42", 9, 0, 0, 0);
         leave(7);

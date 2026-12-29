@@ -24,9 +24,12 @@ static int listen_here(void)
     struct sockaddr_un a = { .sun_family = AF_UNIX };
     int fd = socket(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0);
 
-    strcpy(a.sun_path, paths.socket);
-    unlink(paths.socket);
-    if (fd < 0 || bind(fd, (struct sockaddr *)&a, sizeof(a)) || chmod(paths.socket, 0600) || listen(fd, 16))
+    /* it has its name once it listens: whoever sees it can connect */
+    if (snprintf(a.sun_path, sizeof(a.sun_path), "%s.new", paths.socket) >= (int)sizeof(a.sun_path))
+        die("%s: too long a path", paths.socket);
+    unlink(a.sun_path);
+    if (fd < 0 || bind(fd, (struct sockaddr *)&a, sizeof(a)) || chmod(a.sun_path, 0600) || listen(fd, 16) ||
+        rename(a.sun_path, paths.socket))
         die("%s: %s", paths.socket, strerror(errno));
     return fd;
 }

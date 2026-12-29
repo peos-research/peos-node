@@ -142,6 +142,7 @@ int  sandbox_enter(void);
 __attribute__((noreturn)) void keeper(const struct start *s, const uint8_t laptop[HASH_SIZE], const char *name, int client);
 int  record_read(uint32_t id, struct job_record *r);
 int  out_open(uint32_t id);
+bool keeper_lives(uint32_t id);
 enum status kept_find(const uint8_t *laptop, uint32_t id, struct job_record *r);
 int  kept_attach(uint32_t id);                  /* the keeper's socket; -1: the job is over */
 enum status kept_stop(const uint8_t *laptop, uint32_t id);

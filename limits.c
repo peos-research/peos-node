@@ -95,11 +95,15 @@ static int newest(char out[300])
 static int apply(const struct limits *l)
 {
     char text[64], group[300];
+    int left = 6000;                            /* 30 s: then the kernel chooses */
 
-    /* newest first, until the rest fits: the kernel would choose otherwise */
-    for (int i = 0; i < 2000 && value_read(groups, "memory.current") > l->memory && !newest(group); i++) {
+    /* newest first, until the rest fits: the kernel would choose otherwise. One is gone, and its
+     * memory with it, before the next is thought of */
+    while (left && value_read(groups, "memory.current") > l->memory && !newest(group)) {
         value_set(group, "cgroup.kill", "1");
-        nanosleep(&(struct timespec){ 0, 5000000 }, NULL);
+        do
+            nanosleep(&(struct timespec){ 0, 5000000 }, NULL);
+        while (--left && value_read(group, "pids.current"));
     }
     snprintf(text, sizeof(text), "%llu", (unsigned long long)l->memory);
     int bad = value_set(groups, "memory.max", text);
@@ -229,7 +233,7 @@ int group_make(char group[300], uint64_t memory)
 void group_end(const char *group)
 {
     value_set(group, "cgroup.kill", "1");
-    for (int i = 0; i < 400 && rmdir(group) && errno == EBUSY; i++)
+    for (int i = 0; i < 6000 && rmdir(group) && errno == EBUSY; i++)
         nanosleep(&(struct timespec){ 0, 5000000 }, NULL);
 }
 

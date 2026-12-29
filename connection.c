@@ -47,7 +47,9 @@ __attribute__((noreturn)) static void leave(void)
 {
     if (c.showing) {             /* a job that is not kept: its keeper stops it, seeing this end close */
         static struct job_record r;
-        if (!c.kept && c.keeper < 0 && !record_read(c.id, &r) && r.state == JOB_ENDED)
+        if (c.keeper >= 0)
+            close(c.keeper);     /* first: then one of the two sees that the other is done */
+        if (!c.kept && !record_read(c.id, &r) && r.state == JOB_ENDED)
             kept_remove(c.id);
     }
     if (c.putting)
@@ -458,6 +460,10 @@ static void job_over(void)
     uint32_t how = HOW_LOST;
     int32_t code = 0;
 
+    if (!laptop_is(c.name, c.laptop)) {         /* that is why it ended: nothing more is said */
+        note("%s: no longer allowed", c.name);
+        leave();
+    }
     if (c.elsewhere)
         how = HOW_ELSEWHERE;
     else if (!record_read(c.id, &r) && r.state == JOB_ENDED) {
@@ -485,7 +491,8 @@ static void from_keeper(void)
     close(c.keeper);
     c.keeper = -1;
     c.waiting_len = 0;
-    c.elsewhere = !record_read(c.id, &r) && r.state == JOB_RUNS && !access(r.group, F_OK);
+    c.elsewhere = !record_read(c.id, &r) &&     /* also when it ended there since, its output taken */
+                  ((r.state == JOB_RUNS && keeper_lives(c.id)) || r.base > c.at);
 }
 
 /* The next of what the job said: false when the laptop has it all. */

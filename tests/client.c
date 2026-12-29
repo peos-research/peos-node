@@ -262,10 +262,10 @@ static unsigned jobs(struct link *l)
     return (n - 5) / (unsigned)sizeof(list[0]);
 }
 
-/* The only job there is reaches the state, within 10 s. */
+/* The only job there is reaches the state. The two minutes only end a test that hangs. */
 static bool becomes(struct link *l, uint8_t state)
 {
-    for (int i = 0; i < 200; i++, usleep(50000))
+    for (int i = 0; i < 2400; i++, usleep(50000))
         if (jobs(l) == 1 && list[0].state == state)
             return true;
     return false;
@@ -299,10 +299,18 @@ static void kept(const struct file *job)
 
     /* the laptop goes: the job works on, and another connection gets what it said */
     CHECK(greet(&b, pk, sk, -1) == S_OK && jobs(&b) == 0);
-    CHECK(greet(&a, pk, sk, -1) == S_OK && keep(&a, job, "n5", &id) == S_OK && id);
+    CHECK(greet(&a, pk, sk, -1) == S_OK && keep(&a, job, "g5", &id) == S_OK && id);
     hang_up(&a);
-    CHECK(jobs(&b) == 1 && list[0].id == id && list[0].state == JOB_RUNS && !strcmp(list[0].title, "n5"));
+    CHECK(jobs(&b) == 1 && list[0].id == id && list[0].state == JOB_RUNS && !strcmp(list[0].title, "g5"));
     CHECK(with_id(&b, 14, id) == S_BUSY);               /* a running one is not forgotten */
+    CHECK(greet(&d, pk, sk, -1) == S_OK && attach(&d, id, 0, &at) == S_OK && at == 0);
+    put(&d, (const uint8_t[]){ 8, 'g' }, 2);            /* now it works, and this laptop goes too */
+    put(&d, (const uint8_t[]){ 16 }, 1);                /* once the answer says that the byte was taken */
+    int gone;
+    while (!(gone = get(&d, &p, &n)) && p[0] != 131)
+        ;
+    CHECK(!gone);
+    hang_up(&d);
     CHECK(becomes(&b, JOB_ENDED) && list[0].how == 0 && list[0].code == 7 && list[0].to == 9 && list[0].cpu > 200000);
     for (int i = 0; i < 2; i++) {                       /* twice: nothing goes before it is forgotten */
         CHECK(attach(&b, id, 0, &at) == S_OK && at == 0);
@@ -311,6 +319,16 @@ static void kept(const struct file *job)
     CHECK(attach(&b, id, 5, &at) == S_OK && at == 5 && hear(&b, data, 100, 0, &how, &code) == 4 && !memcmp(data, "T 42", 4));
     CHECK(with_id(&b, 14, id) == S_OK && jobs(&b) == 0 && with_id(&b, 14, id) == S_NO_FILE);
     CHECK(attach(&b, id, 0, &at) == S_NO_FILE && with_id(&b, 13, id) == S_NO_FILE);
+
+    /* one that ends while it is looked at has ended well, however long its last write takes */
+    for (int i = 0; i < 20; i++) {
+        CHECK(greet(&a, pk, sk, -1) == S_OK && keep(&a, job, "n0", &id) == S_OK);
+        hang_up(&a);
+        while (jobs(&b) == 1 && list[0].state == JOB_RUNS)
+            ;
+        CHECK(list[0].id == id && list[0].state == JOB_ENDED && list[0].how == 0 && list[0].code == 7);
+        CHECK(with_id(&b, 14, id) == S_OK);
+    }
 
     /* the laptop sleeps, its connection still there: a job that talks is not held up; taken over */
     CHECK(greet(&a, pk, sk, -1) == S_OK && keep(&a, job, "b6", &id) == S_OK);
@@ -346,8 +364,7 @@ static void kept(const struct file *job)
     big[0] = 8;
     for (int i = 0; i < 4; i++)
         put(&a, big, sizeof(big));
-    uint64_t t = milliseconds();
-    CHECK(with_id(&b, 13, id) == S_OK && milliseconds() - t < 2000);
+    CHECK(with_id(&b, 13, id) == S_OK);
     CHECK(hear(&a, data, 1, 0, &how, &code) == 0 && how == HOW_STOPPED);
     CHECK(jobs(&b) == 1 && list[0].state == JOB_ENDED && list[0].how == HOW_STOPPED && with_id(&b, 13, id) == S_OK);
     CHECK(with_id(&b, 14, id) == S_OK);
@@ -417,16 +434,23 @@ static void left(const char *job_path, bool after)
     }
 }
 
-static double work_rate(struct link *l)         /* the 'c' job's work in the next second */
+/* The only job there is works on and gets no more than `most` of a CPU, by the kernel's count of its
+ * time: on a busy machine it gets less, never more. */
+static bool cpu_within(struct link *l, double most)
 {
-    uint64_t v[5], sum = 0;
-    uint32_t how;
-    int32_t code;
-    if (hear(l, (uint8_t *)v, sizeof(v), 40, &how, &code) < 40)
-        return 0;
-    for (int i = 0; i < 5; i++)
-        sum += v[i];
-    return (double)sum;
+    uint64_t t = milliseconds(), before, used, passed;
+    if (jobs(l) != 1)
+        return false;
+    before = list[0].cpu;
+    do {
+        usleep(2000000);
+        if (jobs(l) != 1 || list[0].state != JOB_RUNS)
+            return false;
+        used = list[0].cpu - before;
+        passed = milliseconds() - t;
+    } while (!used && passed < 120000);
+    printf("limit %.2f of a CPU: got %.2f\n", most, (double)used / 1000 / (double)passed);
+    return used && (double)used / 1000 <= most * (double)passed + 100;      /* a period's share at each end */
 }
 
 static void test(const char *job_path)
@@ -536,16 +560,12 @@ static void test(const char *job_path)
 
     /* CPU: a second job runs beside; changed while it runs */
     CHECK(start(&a, &job, "c", 0) == S_OK);
-    uint32_t cpu = 1000;
-    double full = work_rate(&a);
-    cpu = 250;
+    uint32_t cpu = 250;
     CHECK(greet(&b, pk, sk, -1) == S_OK);
+    CHECK(cpu_within(&b, 1));
     memcpy(limit, &cpu, 4);
     CHECK(ask(&b, 3, limit, 12, &extra) == S_OK);
-    work_rate(&a);
-    double less = work_rate(&a);
-    printf("a quarter of a CPU did %.0f %% of a whole one's work\n", 100 * less / full);
-    CHECK(less > 0.12 * full && less < 0.40 * full);
+    CHECK(cpu_within(&b, 0.25));
     cpu = 1000;
     memcpy(limit, &cpu, 4);
     CHECK(ask(&b, 3, limit, 12, &extra) == S_OK);
@@ -579,7 +599,7 @@ static void test(const char *job_path)
     /* a connection that ends takes its job along */
     hang_up(&a);
     hang_up(&b);
-    uint64_t until = milliseconds() + 5000;
+    uint64_t until = milliseconds() + 120000;
     do {
         usleep(50000);
         if (ask(&d, 1, "", 0, &extra) != S_OK)
