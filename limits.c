@@ -186,6 +186,7 @@ void limits_info(struct info *i)
     i->cpus = machine_cpus();
     i->memory = machine_memory();
     i->level = machine_level();
+    i->children = children_allowed();
     i->cpu_limit = l.cpu;
     i->cpu_ceiling = l.cpu_ceiling;
     i->memory_limit = l.memory;

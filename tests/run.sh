@@ -20,7 +20,7 @@ serve
 grep -q "This server's code: [A-Z2-7-]*" "$dir/allow"
 grep -q 'restrict,command=".*peos-node serve" ssh-ed25519 AAAAC3Nza tester' "$dir/etc/.ssh/authorized_keys"
 if "$build/peos-node" --dir "$dir" allow 'x"y' "$print" 2>/dev/null; then echo "a bad name was taken"; exit 1; fi
-"$build/client" test "$dir" "$build/peos-node" "$build/job.elf" || { cat "$dir/log"; echo "left in $dir"; exit 1; }
+"$build/client" test "$dir" "$build/peos-node" "$build/job.elf" "$build/child.elf" || { cat "$dir/log"; echo "left in $dir"; exit 1; }
 if grep -q tester "$dir/etc/.ssh/authorized_keys"; then echo "the SSH line is still there"; exit 1; fi
 i=0                                   # the job of a laptop that is removed ends, and nothing of it stays
 until [ -z "$(ls "$dir/state/jobs")" ] || [ $i = 400 ]; do i=$((i + 1)); sleep 0.3; done

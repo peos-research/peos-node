@@ -44,7 +44,8 @@ struct info {                                   /* on the wire, PROTOCOL.md 3 */
     uint64_t memory_limit, memory_ceiling, memory_used;
     uint32_t jobs, trusted;
     uint32_t level;                             /* of x86-64: 3 is x86-64-v3 */
-    uint8_t  reserved[12];
+    uint32_t children;                          /* 1: root lets jobs have children */
+    uint8_t  reserved[8];
 };
 _Static_assert(sizeof(struct info) == 72, "struct info");
 
@@ -83,7 +84,7 @@ struct start {
     uint64_t sizes[JOB_FILES_MAX], entry_offset, memory;
     unsigned file_count;
     uint32_t args_len;
-    bool     keep;
+    bool     keep, children;
     char     title[TITLE_MAX];
     uint8_t  args[ARGS_MAX];
 };
@@ -108,6 +109,8 @@ uint64_t machine_memory(void);
 uint32_t machine_level(void);                                   /* the best x86-64 level it runs: 1 to 4 */
 
 /* store.c: the laptops, the keys they trust, their files */
+void children_path(char path[300]);             /* root's file: when it is there, jobs may have children */
+bool children_allowed(void);
 int  server_key(uint8_t pk[PK_SIZE], uint8_t sk[SK_SIZE], bool make);   /* sk may be NULL */
 int  laptop_find(const uint8_t fingerprint[HASH_SIZE], char name[NAME_MAX_LEN]);
 bool laptop_is(const char *name, const uint8_t fingerprint[HASH_SIZE]);
@@ -130,13 +133,18 @@ void groups_clean(pid_t owner);
 void group_use(const char *group, uint64_t *cpu, uint64_t *memory);     /* microseconds, bytes */
 
 /* job.c */
-struct job { pid_t pid; int pidfd, channel; char group[300]; };
+struct job { pid_t pid, spawner; int pidfd, channel; char group[300]; };
 int  job_start(struct job *j, const int *files, const uint64_t *sizes, unsigned n, uint64_t entry_offset,
-               uint64_t memory, const void *args, size_t args_len);
+               uint64_t memory, const void *args, size_t args_len, bool children);
 void job_kill(struct job *j);
 int  job_end(struct job *j, uint32_t *how, int32_t *code);      /* after pidfd is readable */
 __attribute__((noreturn)) void job_main(void);                  /* the new process, before its program */
+int  map_program(int fd, uint64_t size, uint64_t at, uint64_t *entry, uint64_t most);
 int  sandbox_enter(void);
+int  sandbox_enter_child(void);
+
+/* children.c */
+__attribute__((noreturn)) void children_main(void);             /* the process beside a job that may have them */
 
 /* keeper.c. laptop NULL: any laptop's (root asks) */
 __attribute__((noreturn)) void keeper(const struct start *s, const uint8_t laptop[HASH_SIZE], const char *name, int client);

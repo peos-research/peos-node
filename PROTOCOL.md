@@ -78,6 +78,7 @@ a request and its REPLY.
 | 14 | FORGET | `u32 id` | |
 | 15 | TAKEN | `u64 offset`: the laptop has the output up to there | none sent |
 | 16 | ALIVE | | none sent; HERE |
+| 17 | CHILDREN | | the next START's job may run programs it made itself (section 6) |
 
 | Type | Server to laptop | Fields |
 |---|---|---|
@@ -92,7 +93,7 @@ none), `u64 memory_limit`, `u64 memory_ceiling` (0: none), `u64 memory_used`
 (by jobs), `u32 jobs`, `u32 trusted` (keys of this laptop), `u32 level` (the
 highest x86-64 level its processor and system run: 3 is x86-64-v3, 4
 x86-64-v4 with AVX-512; 0: a server from before 0.3.0, which does not say),
-12 zero bytes. A program built for a higher level would end with an illegal
+`u32 children` (1: root here allows section 6), 8 zero bytes. A program built for a higher level would end with an illegal
 instruction, so the laptop does not send it.
 
 `struct job_entry`, 160 bytes: `u32 id`, `u8 state` (0 runs, 1 ended, 2 waits:
@@ -127,7 +128,10 @@ loadable segments are mapped at their addresses, private to the job, and it
 is entered at its entry point with `rdi` pointing to a `struct job_start`
 (`job.h`): the descriptor of its byte channel to the laptop (`TO_JOB`,
 `FROM_JOB`: a stream socket, no message borders), of its args, and of its
-files, all read-only in memory; the job's memory limit; its CPUs. It leaves
+files, all read-only in memory; the job's memory limit; its CPUs. With the
+flag `JOB_SEAL` it may add a seccomp filter of its own, which can only forbid
+more: a loader forbids executable memory with it once its code is in place.
+A server before 0.4.0 has no such flag, and ends a job that tries. It leaves
 with `exit_group`. Status 125 before anything was read from the channel
 means "an address I need is taken": the server starts it again, up to 8
 times, with another layout.
@@ -158,3 +162,42 @@ job's start; a connection sends it from the file, and may end at any time.
 
 A server without these messages answers KEEP with bad-request, and the
 laptop goes on without it: the job ends with its connection.
+
+## 6. Children
+
+A **child** is a program that a job made itself, so nobody signed it. Root
+here must allow them (`peos-node children on`; off after `install`), and the
+laptop must ask with CHILDREN, without fields, before the START of each job
+that may run them. The REPLY is `not-allowed` while root does not allow them
+and `bad-request` from a server before 0.4.0. START uses the permission up.
+When root takes it back, the jobs that have it are stopped (how 3).
+
+Which of its programs a laptop asks this for is its own decision; the server
+cannot check it and says no more than yes or no.
+
+Such a job has the flag `JOB_CHILDREN` and two more descriptors: `area`, 64
+MiB of memory of a fixed size, and `children`, a stream socket. It puts a
+static x86-64 ELF executable (no interpreter, no segment both writable and
+executable) at a multiple of 4,096 in the area, writes a `struct child_run`
+to the socket, and reads a `struct child_end` when the child is gone. One
+child runs at a time.
+
+The child is a new process each time (`children.c`), in the job's control
+group, so inside its limits. It has its own segments, a stack of 1 MiB and
+zeroed memory for its output, and is entered with `rdi` pointing to that and
+`rsi` its size. It has no descriptor, does not have the area, and its only
+system call is `exit_group`; any other ends it. `cpu_seconds` counts its own
+processor time, so a busy server does not change how a child ends. Its
+output is copied into the area at `out_at` after it ended, whichever way.
+
+| `how` | |
+|---|---|
+| 0 | it left; `code` is its exit status |
+| 1 | a signal ended it; `code` says which (31: it tried a system call) |
+| 2 | its processor time was up |
+| 3 | the file is damaged, of another kind, or needs more than `memory` |
+| 4 | the request is wrong: something is outside the area or its limits |
+| 5 | the server could not run it |
+
+A child that uses up the control group's memory ends the job with it (EXIT,
+how 2).

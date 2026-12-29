@@ -28,12 +28,15 @@ static const char usage[] =
     "       peos-node status\n"
     "       peos-node jobs                 what runs, and what ended and is not taken yet\n"
     "       peos-node stop NUMBER          stops a job\n"
+    "       peos-node children on|off      whether a job may run programs it made itself\n"
     "       peos-node code\n"
     "       peos-node uninstall\n"
     "\n"
     "Runs signed programs for the PEOS laptops named with `allow`, in a sandbox\n"
     "and inside limits. N is a number of CPUs (1, 0.5), SIZE is bytes or 512M, 2G.\n"
-    "--max-cpu and --max-memory: the most a laptop may set.\n";
+    "--max-cpu and --max-memory: the most a laptop may set.\n"
+    "children: off at first. The programs are not signed, and get no files, no network\n"
+    "and no system call but the one that ends them (README.md).\n";
 
 static const char unit[] =
     "[Unit]\n"
@@ -425,6 +428,7 @@ static int limit_or_status(int argc, char **argv, bool set)
     printf("Memory  %s (the most a laptop may set: %s)\n", a, b);
     printf("In use  %llu MiB by %u job%s\n", used >> 20, jobs, jobs == 1 ? "" : "s");
     printf("Runs    programs for x86-64-v%u and lower\n", machine_level());
+    printf("        programs that signed ones made: %s\n", children_allowed() ? "yes (peos-node children off)" : "no");
     return 0;
 }
 
@@ -455,6 +459,24 @@ static int stop(int argc, char **argv)
     return 0;
 }
 
+/* Root's word, in root's directory: the service reads it and cannot write it. */
+static int children(int argc, char **argv)
+{
+    char path[300];
+    bool on = argc == 1 && !strcmp(argv[0], "on");
+
+    if (!on && (argc != 1 || strcmp(argv[0], "off")))
+        die("children takes on or off");
+    if (paths.etc[1] == 'e')
+        need_root();
+    children_path(path);
+    if (on ? file_write(path, "on\n", 3, 0644) : unlink(path) && errno != ENOENT)
+        die("%s: %s", path, strerror(errno));
+    printf(on ? "A signed program may now run programs it made itself, if its laptop asks for that.\n" :
+                "Only signed programs run here now; jobs that run others are stopped.\n");
+    return 0;
+}
+
 static int uninstall(void)
 {
     need_root();
@@ -474,6 +496,8 @@ int main(int argc, char **argv)
     paths_under(NULL);
     if (!strcmp(what, "job"))
         job_main();
+    if (!strcmp(what, "spawner"))
+        children_main();
     if (!strcmp(what, "--dir") && argc > 3) {   /* tests: everything under one directory, no root */
         paths_under(argv[2]);
         argv += 2;
@@ -502,6 +526,8 @@ int main(int argc, char **argv)
         return jobs();
     if (!strcmp(what, "stop"))
         return stop(argc, argv);
+    if (!strcmp(what, "children"))
+        return children(argc, argv);
     if (!strcmp(what, "code")) {
         print_code();
         return 0;

@@ -1,7 +1,8 @@
 /*
  * What a job may ask of the kernel: this list and nothing else. There is
  * no call here that takes a path, makes a socket, starts a program or
- * reaches another process; a call outside the list ends the job.
+ * reaches another process; a call outside the list ends the job. A job's
+ * child (children.c) may ask for nothing but its own end.
  */
 #include "node.h"
 #include <errno.h>
@@ -25,6 +26,15 @@
 #define KILL              BPF_STMT(BPF_RET | BPF_K, SECCOMP_RET_KILL_PROCESS)
 #define REFUSE(e)         BPF_STMT(BPF_RET | BPF_K, SECCOMP_RET_ERRNO | (e))
 #define CALL(n)           BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, SYS_##n, 0, 1), ALLOW
+
+static int enter(const struct sock_filter *filter, size_t n)
+{
+    struct sock_fprog program = { (unsigned short)n, (struct sock_filter *)filter };
+
+    if (prctl(PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0))
+        return -1;
+    return prctl(PR_SET_SECCOMP, SECCOMP_MODE_FILTER, &program, 0, 0);
+}
 
 int sandbox_enter(void)
 {
@@ -50,10 +60,11 @@ int sandbox_enter(void)
         BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, THREAD_FLAGS, 0, 1),
         ALLOW,
         KILL,
-        /* prctl: only where its own calls go */
-        BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, SYS_prctl, 0, 4),
+        /* prctl: only where its own calls go, and one more filter on top of this one (it can but forbid more) */
+        BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, SYS_prctl, 0, 5),
         LOAD(args[0]),
-        BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, PR_SET_SYSCALL_USER_DISPATCH, 0, 1),
+        BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, PR_SET_SYSCALL_USER_DISPATCH, 1, 0),
+        BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, PR_SET_SECCOMP, 0, 1),
         ALLOW,
         KILL,
         /* clone3's flags are in memory, where a filter cannot look: callers fall back to clone */
@@ -61,9 +72,18 @@ int sandbox_enter(void)
         REFUSE(ENOSYS),
         KILL,
     };
-    struct sock_fprog program = { sizeof(filter) / sizeof(filter[0]), (struct sock_filter *)filter };
+    return enter(filter, sizeof(filter) / sizeof(filter[0]));
+}
 
-    if (prctl(PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0))
-        return -1;
-    return prctl(PR_SET_SECCOMP, SECCOMP_MODE_FILTER, &program, 0, 0);
+int sandbox_enter_child(void)
+{
+    static const struct sock_filter filter[] = {
+        LOAD(arch),
+        BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, AUDIT_ARCH_X86_64, 1, 0),
+        KILL,
+        LOAD(nr),
+        CALL(exit_group),
+        KILL,
+    };
+    return enter(filter, sizeof(filter) / sizeof(filter[0]));
 }

@@ -15,7 +15,7 @@
 #include <unistd.h>
 
 enum { M_INFO = 1, M_TRUST, M_LIMIT, M_HAVE, M_PUT, M_PUT_DATA, M_START, M_TO_JOB, M_STOP,
-       M_KEEP, M_ATTACH, M_JOBS, M_KILL, M_FORGET, M_TAKEN, M_ALIVE, M_REPLY = 128, M_FROM_JOB, M_EXIT, M_HERE };
+       M_KEEP, M_ATTACH, M_JOBS, M_KILL, M_FORGET, M_TAKEN, M_ALIVE, M_CHILDREN, M_REPLY = 128, M_FROM_JOB, M_EXIT, M_HERE };
 
 #define PUT_HEAD (HASH_SIZE + 8 + 1)
 
@@ -345,7 +345,7 @@ static void take_start(const uint8_t *p, uint32_t n)
     memcpy(c.start.args, p + 8, c.start.args_len);
     run_start();
     files_close();
-    c.start.keep = false;
+    c.start.keep = c.start.children = false;
     memset(c.start.title, 0, sizeof(c.start.title));
 }
 
@@ -438,6 +438,16 @@ static void take(void)
         reply(S_OK, "", 0);
         break;
     case M_KEEP:     take_keep(p, n); break;
+    case M_CHILDREN:                                /* the next job may run programs it made */
+        if (n) {
+            refuse(S_BAD_REQUEST, "bad request");
+        } else if (!children_allowed()) {
+            refuse(S_NOT_ALLOWED, "this server lets no job run programs of its own; `peos-node children on` there does");
+        } else {
+            c.start.children = true;
+            reply(S_OK, "", 0);
+        }
+        break;
     case M_ATTACH:   take_attach(p, n); break;
     case M_JOBS: {
         static struct job_entry list[JOBS_MAX];

@@ -34,6 +34,18 @@ int server_key(uint8_t pk[PK_SIZE], uint8_t sk[SK_SIZE], bool make)
     return access(path, F_OK) && file_write(path, pk, PK_SIZE, 0644) ? -1 : 0;
 }
 
+void children_path(char path[300])
+{
+    snprintf(path, 300, "%s/children", paths.etc);
+}
+
+bool children_allowed(void)
+{
+    char path[300];
+    children_path(path);
+    return !access(path, F_OK);
+}
+
 bool laptop_is(const char *name, const uint8_t fingerprint[HASH_SIZE])
 {
     char path[600], text[80];

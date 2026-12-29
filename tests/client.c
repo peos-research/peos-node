@@ -3,7 +3,7 @@
  * crypto.h's functions) against a running service.
  *
  *     client make DIR             the laptop's key; prints its fingerprint
- *     client test DIR PROGRAM JOB the checks, through `PROGRAM --dir DIR serve`
+ *     client test DIR PROGRAM JOB CHILD the checks, through `PROGRAM --dir DIR serve`
  *     client before, client after ... a job left there, the service started anew between them
  */
 #include "../node.h"
@@ -203,6 +203,79 @@ static long hear(struct link *l, uint8_t *data, long cap, long want, uint32_t *h
         }
     }
     return got;
+}
+
+/* ---- a job's children ---- */
+
+static int start_two(struct link *l, const struct file *f, const struct file *g, const char *args)
+{
+    uint8_t m[200] = { 0 };
+    uint32_t n = (uint32_t)strlen(args);
+    memcpy(m + 8, &n, 4);
+    m[12] = 2;
+    memcpy(m + 13, f->hash, 32);
+    memcpy(m + 45, g->hash, 32);
+    memcpy(m + 85, args, n);
+    return ask(l, 7, m, 85 + n, NULL);
+}
+
+static void children(struct link *l, const struct file *job, const char *child_path)
+{
+    /* what each letter of tests/child.c and tests/job.c ends as */
+    static const struct { char letter; uint32_t how; int code; } want[] = {
+        { 'a', CHILD_EXITED, 42 }, { 'l', CHILD_TOO_LONG, SIGKILL }, { 'z', CHILD_SIGNAL, SIGSEGV }, { 'd', CHILD_SIGNAL, SIGSEGV },
+        { 'j', CHILD_SIGNAL, SIGSEGV }, { 'v', CHILD_SIGNAL, SIGILL }, { 'w', CHILD_SIGNAL, SIGSYS }, { 'm', CHILD_SIGNAL, SIGSYS },
+        { 'x', CHILD_SIGNAL, SIGSYS }, { 'o', CHILD_SIGNAL, SIGSYS }, { 'f', CHILD_SIGNAL, SIGSYS }, { 's', CHILD_SIGNAL, SIGSYS },
+        { 'p', CHILD_SIGNAL, SIGSYS }, { 'n', CHILD_SIGNAL, SIGSYS }, { 'B', CHILD_BAD_FILE, 0 }, { 'X', CHILD_BAD_FILE, 0 },
+        { 'M', CHILD_BAD_FILE, 0 }, { 'R', CHILD_BAD_REQUEST, 0 }, { 'b', CHILD_EXITED, 42 },
+    };
+    enum { N = sizeof(want) / sizeof(want[0]) };
+    static struct file child;
+    struct { struct child_end e; char said[8]; } got[N];
+    char letters[N + 2] = "C", command[600];
+    uint8_t *extra;
+    struct info i;
+    uint32_t how;
+    int32_t code;
+
+    child.data = malloc(1 << 20);
+    child.size = (uint64_t)file_read(child_path, child.data, 1 << 20);
+    sign_file(&child, signer_sk, signer_slh);           /* the job's file; what it runs is a changed copy */
+    CHECK(send_file(l, &child) == S_OK);
+    for (int k = 0; k < N; k++)
+        letters[k + 1] = want[k].letter;
+
+    /* not before root says so, and then only the job that was started for it */
+    CHECK(ask(l, 1, "", 0, &extra) == S_OK);
+    memcpy(&i, extra, sizeof(i));
+    CHECK(!i.children && ask(l, 17, "", 0, NULL) == S_NOT_ALLOWED);
+    CHECK(start_two(l, job, &child, "Ca") == S_OK && hear(l, (uint8_t *)got, sizeof(got), 0, &how, &code) == 0 && !how && code == 6);
+    snprintf(command, sizeof(command), "%s --dir %s children on >/dev/null", program, dir);
+    CHECK(system(command) == 0);
+    CHECK(ask(l, 1, "", 0, &extra) == S_OK);
+    memcpy(&i, extra, sizeof(i));
+    CHECK(i.children == 1);
+    CHECK(start_two(l, job, &child, "Ca") == S_OK && hear(l, (uint8_t *)got, sizeof(got), 0, &how, &code) == 0 && !how && code == 6);
+
+    CHECK(ask(l, 17, "x", 1, NULL) == S_BAD_REQUEST && ask(l, 17, "", 0, NULL) == S_OK);
+    CHECK(start_two(l, job, &child, letters) == S_OK);
+    CHECK(hear(l, (uint8_t *)got, sizeof(got), 0, &how, &code) == (long)sizeof(got) && !how && !code);
+    for (int k = 0; k < N; k++) {
+        bool ran = want[k].how <= CHILD_TOO_LONG;
+        if (got[k].e.how != want[k].how || got[k].e.code != want[k].code)
+            printf("child '%c': ended %u, %d\n", want[k].letter, got[k].e.how, got[k].e.code);
+        CHECK(got[k].e.how == want[k].how && got[k].e.code == want[k].code);
+        CHECK(!memcmp(got[k].said, ran ? (char[]){ want[k].letter, '1', '!' } : want[k].how == CHILD_BAD_REQUEST ? got[k].said : "...", 3));
+    }
+    CHECK(got[1].e.cpu >= 900000);                      /* the second it was given, of its own time */
+
+    /* START forgets it; root takes it back while such a job runs */
+    CHECK(start_two(l, job, &child, "Ca") == S_OK && hear(l, (uint8_t *)got, sizeof(got), 0, &how, &code) == 0 && !how && code == 6);
+    CHECK(ask(l, 17, "", 0, NULL) == S_OK && start(l, job, "h", 0) == S_OK);
+    snprintf(command, sizeof(command), "%s --dir %s children off >/dev/null", program, dir);
+    CHECK(system(command) == 0);
+    CHECK(hear(l, (uint8_t *)got, sizeof(got), 0, &how, &code) == 1 && how == HOW_STOPPED);
+    CHECK(ask(l, 17, "", 0, NULL) == S_NOT_ALLOWED);
 }
 
 static uint64_t milliseconds(void)
@@ -459,7 +532,7 @@ static bool cpu_within(struct link *l, double most)
     return used && (double)used / 1000 <= most * (double)passed + 100;      /* a period's share at each end */
 }
 
-static void test(const char *job_path)
+static void test(const char *job_path, const char *child_path)
 {
     static struct link a, b;
     static uint8_t data[1 << 20], keys[1 + 2 * sizeof(signer)], stranger[PK_SIZE], stranger_sk[SK_SIZE];
@@ -554,6 +627,17 @@ static void test(const char *job_path)
         CHECK(how == 1 && (code == SIGSYS || (*c == 'i' && code == SIGSEGV)));
     }
 
+    /* the seal a job can put on itself */
+    CHECK(start(&a, &job, "S", 0) == S_OK);
+    hear(&a, data, sizeof(data), 0, &how, &code);
+    CHECK(how == 0 && code == 13);
+    for (int k = 0; k < 2; k++) {
+        CHECK(start(&a, &job, k ? "Sp" : "Sm", 0) == S_OK);
+        hear(&a, data, sizeof(data), 0, &how, &code);
+        CHECK(how == 1 && code == SIGSYS);
+    }
+
+    children(&a, &job, child_path);
     kept(&job);
 
     /* memory: the job's own maximum, then the limit for all */
@@ -654,7 +738,7 @@ int main(int argc, char **argv)
         puts(hex);
         return 0;
     }
-    if (argc != 5 || file_read(path, both, sizeof(both)) != sizeof(both))
+    if (argc != (strcmp(argv[1], "test") ? 5 : 6) || file_read(path, both, sizeof(both)) != sizeof(both))
         return 2;
     memcpy(pk, both, PK_SIZE);
     memcpy(sk, both + PK_SIZE, SK_SIZE);
@@ -666,7 +750,7 @@ int main(int argc, char **argv)
         slh_keygen_internal(other_slh, other.slh, seed + 48, seed + 64, seed + 80, &slh_dsa_sha2_128s))
         return 1;
     if (!strcmp(argv[1], "test"))
-        test(argv[4]);
+        test(argv[4], argv[5]);
     else
         left(argv[4], !strcmp(argv[1], "after"));
     printf("%d checks, %d failed\n", checks, failed);

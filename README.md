@@ -12,7 +12,7 @@ You need Linux 5.14 or later with systemd and cgroup v2, an x86-64-v3
 processor (AVX2), and an SSH server. On the laptop, `machine add HOST`
 prints these lines with the right values:
 
-    curl -LO https://github.com/peos-research/peos-node/releases/download/v0.3.0/peos-node
+    curl -LO https://github.com/peos-research/peos-node/releases/download/v0.4.0/peos-node
     echo "HASH  peos-node" | sha256sum -c && chmod +x peos-node
     sudo ./peos-node install --cpu 1 --memory 512M
     sudo peos-node allow laptop FINGERPRINT --ssh "ssh-ed25519 AAAA... laptop"
@@ -34,6 +34,7 @@ opens no port. If your `sshd_config` has `AllowUsers` or `AllowGroups`, add
 | `sudo peos-node jobs` | the jobs, each with its number and laptop |
 | `sudo peos-node stop NUMBER` | ends one |
 | `sudo peos-node allow NAME FINGERPRINT` | lets a laptop in; again: it may name new signing keys |
+| `sudo peos-node children on` | lets jobs run programs they made themselves (off: `children off`) |
 | `sudo peos-node remove NAME` | puts a laptop out, stops its jobs, deletes its files |
 | `peos-node code` | this server's code, to compare on the laptop |
 | `sudo peos-node uninstall` | stops and removes the program and the service |
@@ -61,6 +62,11 @@ sets the most it can choose.
 * **You from strangers.** The SSH key only starts `peos-node serve`. Behind
   it the laptop must prove its ML-DSA-87 key, and only programs signed with
   ML-DSA-87 and SLH-DSA by the keys it named the first time are kept.
+* **The machine from programs nobody signed.** A job may run programs it made
+  itself (a compiler's tests, say) only after `peos-node children on`; it is
+  off until then. Each runs in a new process whose only system call is its
+  own end: no files, no network, nothing of the job's memory, and a limit on
+  its memory and processor time. `children off` stops the jobs that do this.
 * **The laptop from the machine: no.** Root here can read the jobs' memory
   and change their results.
 
@@ -74,8 +80,8 @@ that waits for it (16 MiB for each of 64 jobs).
 ## How
 
 [PROTOCOL.md](PROTOCOL.md) says what goes over the wire. `connection.c`
-does one connection, `job.c` and `sandbox.c` one job, `keeper.c` one that outlives its connection, `limits.c` the
-control groups, `store.c` the keys and files, `main.c` the commands.
+does one connection, `job.c` and `sandbox.c` one job, `children.c` the
+programs a job made, `keeper.c` one that outlives its connection, `limits.c` the control groups, `store.c` the keys and files, `main.c` the commands.
 `make test` runs the tests as an ordinary user.
 
 ## Licence

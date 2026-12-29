@@ -516,7 +516,7 @@ void keeper(const struct start *s, const uint8_t laptop[HASH_SIZE], const char *
     if (k.out < 0 || flock(k.out, LOCK_EX | LOCK_NB) || k.listener < 0 || socket_path(&a, k.r.id) ||
         (unlink(a.sun_path) && errno != ENOENT) ||
         bind(k.listener, (struct sockaddr *)&a, sizeof(a)) || chmod(a.sun_path, 0600) || listen(k.listener, 8) ||
-        job_start(&k.job, s->files, s->sizes, s->file_count, s->entry_offset, s->memory, s->args, s->args_len)) {
+        job_start(&k.job, s->files, s->sizes, s->file_count, s->entry_offset, s->memory, s->args, s->args_len, s->children)) {
         kept_remove(k.r.id);
         send(client, "F", 1, MSG_NOSIGNAL);
         _exit(0);
@@ -546,7 +546,7 @@ void keeper(const struct start *s, const uint8_t laptop[HASH_SIZE], const char *
         uint64_t now = seconds(CLOCK_BOOTTIME);
         if (now != looked) {
             looked = now;
-            if (!laptop_is(k.name, k.r.laptop))
+            if (!laptop_is(k.name, k.r.laptop) || (s->children && !children_allowed()))
                 stop_job(HOW_STOPPED);
             if ((k.client < 0 || k.hung_up) && now - k.alone > ALONE_DAYS * 86400ull)
                 stop_job(HOW_ALONE);
@@ -560,7 +560,8 @@ void keeper(const struct start *s, const uint8_t laptop[HASH_SIZE], const char *
             group_use(k.job.group, &k.r.cpu, &memory);
             job_end(&k.job, &how, &code);
             if (!k.how && !how && code == JOB_RETRY && !k.talked && ++tries < 8 &&
-                !job_start(&k.job, s->files, s->sizes, s->file_count, s->entry_offset, s->memory, s->args, s->args_len)) {
+                !job_start(&k.job, s->files, s->sizes, s->file_count, s->entry_offset, s->memory, s->args, s->args_len,
+                           s->children)) {
                 strcpy(k.r.group, k.job.group);
                 record_write(&k.r, false);
                 continue;
