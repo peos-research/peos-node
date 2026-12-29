@@ -22,28 +22,6 @@ jobs:
         with:
           name: peos-node
           path: build/peos-node
-  repeat:                       # for now: a test that fails now and then
-    runs-on: ubuntu-24.04
-    strategy:
-      fail-fast: false
-      matrix:
-        runner: [1, 2, busy1, busy2, busy3, busy4, busy5, busy6, busy7, busy8, busy9, busy10]
-    steps:
-      - uses: actions/checkout@v4
-      - run: make -j"$(nproc)" CFLAGS="-O2"
-      - run: sudo loginctl enable-linger "$USER"
-      - run: |
-          export XDG_RUNTIME_DIR=/run/user/$(id -u)
-          bad=0
-          case ${{ matrix.runner }} in busy*) for i in 1 2 3 4 5 6 7 8 9 10 11 12; do (while :; do :; done) & done ;; esac
-          for i in $(seq 60); do
-              make test CFLAGS="-O2" > test.log 2>&1 && continue
-              bad=$((bad + 1))
-              cat test.log
-              echo "::error::run $i, $(grep -m1 'model name' /proc/cpuinfo): $( (grep -v '^peos-node: ' test.log | tail -n 15; tail -n 15 test.log) | sed 's/%/%25/g' | awk '{ printf "%s%%0A", $0 }')"
-          done
-          echo "::notice::$bad of 60 failed"
-          [ $bad = 0 ]
   release:
     if: startsWith(github.ref, 'refs/tags/v')
     needs: build
