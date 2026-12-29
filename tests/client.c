@@ -472,6 +472,7 @@ static void test(const char *job_path)
     CHECK(ask(&a, 2, keys, 1 + sizeof(other), NULL) == S_TRUST_DIFFERS);
     CHECK(ask(&a, 1, "", 0, &extra) == S_OK);
     memcpy(&i, extra, sizeof(i));
+    CHECK(i.level >= 3 && i.level <= 4);                /* install takes no less than x86-64-v3 */
     CHECK(i.version == 1 && i.trusted == 1 && !i.jobs && i.cpu_limit == 1000 && i.memory_limit == 64ull << 20);
 
     /* files: only whole ones, by the named keys, both signatures */

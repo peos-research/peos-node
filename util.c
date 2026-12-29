@@ -201,6 +201,12 @@ uint32_t machine_cpus(void)
     return n > 0 ? (uint32_t)n : 1;
 }
 
+uint32_t machine_level(void)
+{
+    return __builtin_cpu_supports("x86-64-v4") ? 4 : __builtin_cpu_supports("x86-64-v3") ? 3 :
+           __builtin_cpu_supports("x86-64-v2") ? 2 : 1;
+}
+
 uint64_t machine_memory(void)
 {
     struct sysinfo s;

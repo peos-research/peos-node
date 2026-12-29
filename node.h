@@ -43,7 +43,8 @@ struct info {                                   /* on the wire, PROTOCOL.md 3 */
     uint32_t cpu_limit, cpu_ceiling;
     uint64_t memory_limit, memory_ceiling, memory_used;
     uint32_t jobs, trusted;
-    uint8_t  reserved[16];
+    uint32_t level;                             /* of x86-64: 3 is x86-64-v3 */
+    uint8_t  reserved[12];
 };
 _Static_assert(sizeof(struct info) == 72, "struct info");
 
@@ -104,6 +105,7 @@ int  size_read(const char *text, uint64_t *out);                /* "512M" */
 int  cpu_read(const char *text, uint32_t *out);                 /* "1.5" as 1500 */
 uint32_t machine_cpus(void);
 uint64_t machine_memory(void);
+uint32_t machine_level(void);                                   /* the best x86-64 level it runs: 1 to 4 */
 
 /* store.c: the laptops, the keys they trust, their files */
 int  server_key(uint8_t pk[PK_SIZE], uint8_t sk[SK_SIZE], bool make);   /* sk may be NULL */

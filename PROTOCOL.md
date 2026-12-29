@@ -89,7 +89,11 @@ a request and its REPLY.
 `struct info`, 72 bytes: `u32 version` (1), `u32 cpus` (this machine's), `u64
 memory` (this machine's), `u32 cpu_limit`, `u32 cpu_ceiling` (thousandths; 0:
 none), `u64 memory_limit`, `u64 memory_ceiling` (0: none), `u64 memory_used`
-(by jobs), `u32 jobs`, `u32 trusted` (keys of this laptop), 16 zero bytes.
+(by jobs), `u32 jobs`, `u32 trusted` (keys of this laptop), `u32 level` (the
+highest x86-64 level its processor and system run: 3 is x86-64-v3, 4
+x86-64-v4 with AVX-512; 0: a server from before 0.3.0, which does not say),
+12 zero bytes. A program built for a higher level would end with an illegal
+instruction, so the laptop does not send it.
 
 `struct job_entry`, 160 bytes: `u32 id`, `u8 state` (0 runs, 1 ended, 2 waits:
 its output is full), `u8 how` and, after 2 zero bytes, `i32 code` as EXIT's,

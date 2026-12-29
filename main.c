@@ -424,6 +424,7 @@ static int limit_or_status(int argc, char **argv, bool set)
     of(b, sizeof(b), ceiling, 1);
     printf("Memory  %s (the most a laptop may set: %s)\n", a, b);
     printf("In use  %llu MiB by %u job%s\n", used >> 20, jobs, jobs == 1 ? "" : "s");
+    printf("Runs    programs for x86-64-v%u and lower\n", machine_level());
     return 0;
 }
 

@@ -12,7 +12,7 @@ You need Linux 5.14 or later with systemd and cgroup v2, an x86-64-v3
 processor (AVX2), and an SSH server. On the laptop, `machine add HOST`
 prints these lines with the right values:
 
-    curl -LO https://github.com/peos-research/peos-node/releases/download/v0.2.0/peos-node
+    curl -LO https://github.com/peos-research/peos-node/releases/download/v0.3.0/peos-node
     echo "HASH  peos-node" | sha256sum -c && chmod +x peos-node
     sudo ./peos-node install --cpu 1 --memory 512M
     sudo peos-node allow laptop FINGERPRINT --ssh "ssh-ed25519 AAAA... laptop"
@@ -30,7 +30,7 @@ opens no port. If your `sshd_config` has `AllowUsers` or `AllowGroups`, add
 | Command | |
 |---|---|
 | `sudo peos-node limit --cpu 2 --memory 1G` | changes the limits, also for what runs now |
-| `sudo peos-node status` | limits and use |
+| `sudo peos-node status` | limits and use, and the x86-64 level its programs may need |
 | `sudo peos-node jobs` | the jobs, each with its number and laptop |
 | `sudo peos-node stop NUMBER` | ends one |
 | `sudo peos-node allow NAME FINGERPRINT` | lets a laptop in; again: it may name new signing keys |
@@ -45,6 +45,9 @@ together, and each of them can change those limits.
 A job goes on when its laptop sleeps, loses the network or is shut down, and
 the laptop gets the output later. One that nobody asked for in a week is
 stopped. A restart of the service or of the machine ends the jobs.
+
+The laptop is told which x86-64 level the processor has (v3, or v4 with
+AVX-512) and does not send a program built for a higher one.
 
 The laptop may change the limits too. `install --max-cpu 2 --max-memory 1G`
 sets the most it can choose.
