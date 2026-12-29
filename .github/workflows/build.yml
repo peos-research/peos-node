@@ -11,11 +11,38 @@ jobs:
       - uses: actions/checkout@v4
       - run: make -j"$(nproc)" CFLAGS="-O2"
       - run: strip build/peos-node && sha256sum build/peos-node
-      - run: sudo loginctl enable-linger "$USER" && XDG_RUNTIME_DIR=/run/user/$(id -u) make test CFLAGS="-O2"
+      - run: sudo loginctl enable-linger "$USER"
+      - run: |                  # a failure's last lines as an annotation: read without signing in
+          export XDG_RUNTIME_DIR=/run/user/$(id -u)
+          make test CFLAGS="-O2" > test.log 2>&1 && cat test.log && exit 0
+          cat test.log
+          echo "::error::$(tail -n 25 test.log | sed 's/%/%25/g' | awk '{ printf "%s%%0A", $0 }')"
+          exit 1
       - uses: actions/upload-artifact@v4
         with:
           name: peos-node
           path: build/peos-node
+  repeat:                       # for now: a test that fails now and then
+    runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: [1, 2, 3, 4, 5, 6]
+    steps:
+      - uses: actions/checkout@v4
+      - run: make -j"$(nproc)" CFLAGS="-O2"
+      - run: sudo loginctl enable-linger "$USER"
+      - run: |
+          export XDG_RUNTIME_DIR=/run/user/$(id -u)
+          bad=0
+          for i in $(seq 12); do
+              make test CFLAGS="-O2" > test.log 2>&1 && continue
+              bad=$((bad + 1))
+              cat test.log
+              echo "::error::run $i, $(grep -m1 'model name' /proc/cpuinfo): $(tail -n 25 test.log | sed 's/%/%25/g' | awk '{ printf "%s%%0A", $0 }')"
+          done
+          echo "::notice::$bad of 12 failed"
+          [ $bad = 0 ]
   release:
     if: startsWith(github.ref, 'refs/tags/v')
     needs: build
