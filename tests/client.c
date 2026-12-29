@@ -369,6 +369,12 @@ static void kept(const struct file *job)
     CHECK(jobs(&b) == 1 && list[0].state == JOB_ENDED && list[0].how == HOW_STOPPED && with_id(&b, 13, id) == S_OK);
     CHECK(with_id(&b, 14, id) == S_OK);
 
+    /* stopped and forgotten at once from another connection: the one that shows it still hears how it ended */
+    for (int i = 0; i < 50; i++) {
+        CHECK(keep(&a, job, "h", &id) == S_OK && with_id(&b, 13, id) == S_OK && with_id(&b, 14, id) == S_OK);
+        CHECK(hear(&a, data, sizeof(data), 0, &how, &code) >= 0 && how == HOW_STOPPED);
+    }
+
     /* another laptop sees none of it */
     static uint8_t pk2[PK_SIZE], sk2[SK_SIZE];
     key_make(pk2, sk2);
@@ -391,7 +397,7 @@ static void kept(const struct file *job)
     CHECK(jobs(&b) == 1 && !strcmp(list[0].title, "x?[2J"));
     other_id = list[0].id;
     CHECK(other_id > id && becomes(&b, JOB_ENDED) && with_id(&b, 14, other_id) == S_OK);
-    CHECK(hear(&a, data, sizeof(data), 0, &how, &code) == 9);
+    CHECK(hear(&a, data, sizeof(data), 0, &how, &code) == 9 && how == 0 && code == 7);
 
     /* it answers a laptop that asks whether it is still there; a bad size is no job */
     uint8_t alive = 16;

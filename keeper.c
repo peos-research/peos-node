@@ -17,9 +17,9 @@
  * On the keeper's socket (one packet, one message; both ends are this
  * program): to it, 'A' attach, 'S' stop the job, 'I' and bytes for the job,
  * 'T' and a u64, taken up to there; from it, 'G' and the id, it runs, 'F' it
- * could not start, 'M' there is more in `out`. It
- * closes when the job is over, which the record says then, or when another
- * connection takes over.
+ * could not start, 'M' there is more in `out`, 'E' how and code, it ended (the
+ * record may be forgotten before the other end looks). It closes when the job
+ * is over, which the record says then, or when another connection takes over.
  */
 #include "node.h"
 #include <dirent.h>
@@ -31,7 +31,9 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <linux/sockios.h>
 #include <sys/file.h>
+#include <sys/ioctl.h>
 #include <sys/socket.h>
 #include <sys/stat.h>
 #include <sys/time.h>
@@ -436,7 +438,8 @@ static bool from_job(void)
         return false;                           /* the disk is full: it stays in the channel */
     (void)!recv(k.job.channel, data, (size_t)w, MSG_DONTWAIT);
     k.end += (uint64_t)w;
-    if (k.client >= 0)                          /* a full queue has an 'M' in it already */
+    int unread = 0;                             /* one 'M' is enough: there is always room for the 'E' */
+    if (k.client >= 0 && (ioctl(k.client, SIOCOUTQ, &unread) || !unread))
         send(k.client, "M", 1, MSG_DONTWAIT | MSG_NOSIGNAL);
     return true;
 }
@@ -473,6 +476,12 @@ __attribute__((noreturn)) static void keeper_over(uint32_t how, int32_t code)
         fsync(k.out);
     if (record_write(&k.r, sync))
         note("job %u: its record cannot be written", k.r.id);
+    if (k.client >= 0) {
+        char end[9] = { 'E' };
+        memcpy(end + 1, &how, 4);
+        memcpy(end + 5, &code, 4);
+        send(k.client, end, sizeof(end), MSG_DONTWAIT | MSG_NOSIGNAL);
+    }
     if (!socket_path(&a, k.r.id))
         unlink(a.sun_path);
     /* asked once the record says it ended: who leaves, or removes the laptop, after this sees that */

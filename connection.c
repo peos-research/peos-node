@@ -33,7 +33,9 @@ static struct {
     uint8_t  put_hash[HASH_SIZE], put_context[CONTEXT_MAX], put_sig[SIG_SIZE], put_slh[SLH_SIG_SIZE];
     uint32_t put_context_len;
     /* the job this connection shows: its keeper, and what the job says, from its file */
-    bool     showing, kept, elsewhere;
+    bool     showing, kept, elsewhere, ended;
+    uint32_t how;               /* ended: how, and its code */
+    int32_t  code;
     uint32_t id;
     int      keeper, said;      /* keeper -1: the job is over */
     uint64_t at;
@@ -269,7 +271,7 @@ static void take_keep(const uint8_t *p, uint32_t n)
 static void show(uint32_t id, int keeper, int out, uint64_t at, bool kept)
 {
     c.showing = true;
-    c.elsewhere = false;
+    c.elsewhere = c.ended = false;
     c.kept = kept;
     c.id = id;
     c.keeper = keeper;
@@ -376,6 +378,11 @@ static void take_attach(const uint8_t *p, uint32_t n)
     if (at < r.base)
         at = r.base;
     show(id, keeper, out, at, r.keep);
+    if (r.state == JOB_ENDED) {
+        c.ended = true;
+        c.how = r.how;
+        c.code = r.code;
+    }
     note("%s: attached to job %u", c.name, id);
     reply(S_OK, &at, 8);
 }
@@ -464,9 +471,12 @@ static void job_over(void)
         note("%s: no longer allowed", c.name);
         leave();
     }
-    if (c.elsewhere)
+    if (c.elsewhere) {
         how = HOW_ELSEWHERE;
-    else if (!record_read(c.id, &r) && r.state == JOB_ENDED) {
+    } else if (c.ended) {                       /* its record may be forgotten already */
+        how = c.how;
+        code = c.code;
+    } else if (!record_read(c.id, &r) && r.state == JOB_ENDED) {
         how = r.how;
         code = r.code;
     }
@@ -481,17 +491,21 @@ static void job_over(void)
 static void from_keeper(void)
 {
     static struct job_record r;
-    char m[8];
+    char m[16];
     ssize_t n;
 
     while ((n = recv(c.keeper, m, sizeof(m), MSG_DONTWAIT)) > 0)
-        ;
+        if (n == 9 && m[0] == 'E') {
+            c.ended = true;
+            memcpy(&c.how, m + 1, 4);
+            memcpy(&c.code, m + 5, 4);
+        }
     if (n && errno == EAGAIN)
         return;
     close(c.keeper);
     c.keeper = -1;
     c.waiting_len = 0;
-    c.elsewhere = !record_read(c.id, &r) &&     /* also when it ended there since, its output taken */
+    c.elsewhere = !c.ended && !record_read(c.id, &r) &&     /* also when it ended there since, its output taken */
                   ((r.state == JOB_RUNS && keeper_lives(c.id)) || r.base > c.at);
 }
 
